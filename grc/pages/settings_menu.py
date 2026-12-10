@@ -1,0 +1,25 @@
+"""The Application Settings menu (wrench icon in the top bar).
+
+Interface: ``open_configuration(page, item)``, where ``item`` is a link under the
+Configuration tab exactly as shown, e.g. "Forms", "Infolets", "Reports".
+Returns once the link has been clicked; the target page's own object should
+wait for its content.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from playwright.sync_api import Page
+
+log = logging.getLogger(__name__)
+
+_SETTINGS_ICON = 'a[aria-label^="Application Settings"]'
+_CONFIGURATION_TAB = '#settings a[href="#Configurations"]'
+
+
+def open_configuration(page: Page, item: str) -> None:
+    log.info("Opening Settings > Configuration > %s", item)
+    page.locator(_SETTINGS_ICON).click()
+    page.locator(_CONFIGURATION_TAB).click()
+    page.locator(f'#settings a[title="{item}"]').click()
