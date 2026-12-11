@@ -1,7 +1,7 @@
 """Run settings.
 
 Interface: ``load_settings() -> Settings``. Everything a flow needs to know about
-the environment (URLs, credentials, browser behaviour) comes from here, so when
+the environment (URLs, credentials, browser behaviour, form and fields) comes from here, so when
 the inputs move from .env to Excel only this module changes.
 """
 
@@ -21,6 +21,18 @@ class ConfigError(Exception):
 
 
 @dataclass(frozen=True)
+class FieldSpec:
+    """A field to add to the form. ``size`` None keeps the designer's default."""
+
+    label: str
+    data_type: str  # as shown in the designer's Data Type list, e.g. "Normal Text", "Number"
+    size: int | None = None
+
+
+DEFAULT_FIELDS = "Risk Owner|Normal Text;Risk Score|Number|10"
+
+
+@dataclass(frozen=True)
 class Settings:
     base_url: str
     username: str
@@ -32,6 +44,8 @@ class Settings:
     close_delay_s: float = 5
     form_name: str = "Risk"
     form_package: str = "GRX"
+    form_section: str = "Additional Details"
+    form_fields: tuple[FieldSpec, ...] = ()
     artifacts_dir: Path = PROJECT_ROOT / "artifacts"
 
     @property
@@ -62,7 +76,30 @@ def load_settings(env_file: Path | None = None) -> Settings:
         close_delay_s=_as_float("CLOSE_DELAY_SECONDS", 5),
         form_name=os.getenv("FORM_NAME", "Risk").strip(),
         form_package=os.getenv("FORM_PACKAGE", "GRX").strip(),
+        form_section=os.getenv("FORM_SECTION", "Additional Details").strip(),
+        form_fields=parse_fields(os.getenv("FORM_FIELDS") or DEFAULT_FIELDS),
     )
+
+
+def parse_fields(raw: str) -> tuple[FieldSpec, ...]:
+    """Parse ``label|data type[|size]`` entries separated by ``;``.
+
+    Example: ``Risk Owner|Normal Text;Risk Score|Number|10``.
+    """
+    fields = []
+    for entry in filter(None, (part.strip() for part in raw.split(";"))):
+        parts = [part.strip() for part in entry.split("|")]
+        if len(parts) not in (2, 3) or not all(parts):
+            raise ConfigError(f"FORM_FIELDS entry {entry!r} must be 'label|data type' or 'label|data type|size'")
+        size = None
+        if len(parts) == 3:
+            if not parts[2].isdigit():
+                raise ConfigError(f"FORM_FIELDS size in {entry!r} must be a whole number")
+            size = int(parts[2])
+        fields.append(FieldSpec(parts[0], parts[1], size))
+    if not fields:
+        raise ConfigError("FORM_FIELDS is empty")
+    return tuple(fields)
 
 
 def _as_bool(value: str) -> bool:

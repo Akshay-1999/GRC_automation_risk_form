@@ -2,7 +2,7 @@
 
 Interface: ``run_flows(names, settings) -> None``.
 - Opens one browser and runs the steps in registry order, sharing the page.
-- Signs in first even if ``login`` was not requested.
+- Runs each requested step's prerequisites first (see ``FLOWS``), so sign-in always runs.
 - Records every run (log, screenshots, HTML report) under artifacts/runs/<timestamp>/.
 - If a step fails, the remaining steps are marked skipped and the error is re-raised.
 - Keeps the browser open CLOSE_DELAY_SECONDS after the last step, then closes it.
@@ -15,7 +15,7 @@ import logging
 from playwright.sync_api import sync_playwright
 
 from grc.config import Settings
-from grc.flows import FLOWS
+from grc.flows import FLOWS, plan as plan_steps
 from grc.reporting import recorded_run
 
 log = logging.getLogger(__name__)
@@ -32,8 +32,7 @@ def run_flows(names: list[str], settings: Settings) -> None:
             f"Unknown flow(s): {', '.join(unknown)}. Available: {', '.join(FLOWS)}"
         )
 
-    requested = set(names) | {"login"}
-    plan = [name for name in FLOWS if name in requested]
+    plan = plan_steps(names)
 
     with recorded_run(settings.artifacts_dir) as run:
         log.info("Steps to run: %s", ", ".join(plan))
@@ -55,7 +54,7 @@ def run_flows(names: list[str], settings: Settings) -> None:
                 for index, name in enumerate(plan):
                     try:
                         with run.step(name, page):
-                            FLOWS[name](page, settings)
+                            FLOWS[name].run(page, settings)
                     except Exception:
                         for remaining in plan[index + 1:]:
                             run.skip(remaining)

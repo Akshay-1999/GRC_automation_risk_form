@@ -31,8 +31,10 @@ Activate the virtual environment first (`.venv\Scripts\activate`), or call
 ```powershell
 python main.py            # sign in only
 python main.py --list     # list available steps
-python main.py login      # run named steps (sign-in always runs first)
-python main.py open_form  # sign in, then open (or first extend) the form
+python main.py login         # run named steps; each step's prerequisites run first
+python main.py open_form     # sign in, then open (or first extend) the form
+python main.py add_fields    # ...then add the fields (preview: nothing is saved)
+python main.py publish_form  # ...then validate, save and publish (changes the server)
 ```
 
 Settings in `.env`:
@@ -48,6 +50,8 @@ Settings in `.env`:
 | `CLOSE_DELAY_SECONDS` | Keep the browser open after the last step, then close it | `5` |
 | `FORM_NAME` | Form to extend (exact title in the Forms list) | `Risk` |
 | `FORM_PACKAGE` | Package the extended form lives in | `GRX` |
+| `FORM_SECTION` | Form section the new fields go into | `Additional Details` |
+| `FORM_FIELDS` | Fields to add, `label\|data type\|size` separated by `;` (size optional) | `Risk Owner\|Normal Text;Risk Score\|Number\|10` |
 
 ## Run evidence (logs, screenshots, report)
 
@@ -81,12 +85,15 @@ grc/
     settings_menu.py    open_configuration(page, "Forms" | "Infolets" | "Reports" | ...)
     forms_list_page.py  FormsListPage.search(text, package) / .row(name) -> FormRow
                         FormRow.is_configurable() / .configure_into(package) / .open()
-    form_designer_page.py  FormDesignerPage.wait_until_open(name, package)
-    widgets.py          pick_select2_option(): the app's searchable dropdowns
+    form_designer_page.py  FormDesignerPage: wait_until_open, has_field, add_textbox,
+                        validate, save, publish_all
+    widgets.py          dropdowns, drag-and-drop and dialog helpers shared by all pages
   flows/                One file per step, each exposing run(page, settings)
-    __init__.py         FLOWS registry: step name -> run function, in run order
+    __init__.py         FLOWS registry: step name -> Step(run, requires), in run order
     login.py            Step 1: sign in, then pause POST_LOGIN_WAIT_SECONDS
     open_form.py        Step 2: open the extended form, extending it first if needed
+    add_fields.py       Step 3: add FORM_FIELDS to FORM_SECTION (skips existing labels)
+    publish_form.py     Step 4: Validate > Save > Publish (All, Deploy with CLOB)
 artifacts/runs/         One folder per run (git-ignored)
 ```
 
@@ -104,7 +111,8 @@ Rules that keep it reusable:
 1. Add any new screen as a class in `grc/pages/` (selectors and waits live there).
 2. Create `grc/flows/<step_name>.py` with `def run(page: Page, settings: Settings) -> None`.
    Raise an exception if the step fails; log what it does with `logging.getLogger(__name__)`.
-3. Register it in `FLOWS` in `grc/flows/__init__.py`, in run order.
+3. Register it in `FLOWS` in `grc/flows/__init__.py`, in run order, with the steps it
+   needs in `requires` (e.g. `Step(my_step.run, requires=("open_form",))`).
 4. Add any new inputs to `Settings` in `grc/config.py` and to `.env.example`.
 5. Run it with `python main.py <step_name>` and update the Steps table below.
 
@@ -114,8 +122,8 @@ Rules that keep it reusable:
 |---|---|---|
 | 1 | `login`: sign in with username and password, wait for the home page, pause `POST_LOGIN_WAIT_SECONDS` | Done |
 | 2 | `open_form`: open the extended form, extending it first if needed (details below) | Done: open path tested; configure path untested |
-| 3 | Add 2 fields (Number, Text) | Planned |
-| 4 | Validate, Save, Deploy, Publish | Planned |
+| 3 | `add_fields`: add Risk Owner (Normal Text) and Risk Score (Number, size 10) to Additional Details | Done: tested (no save) |
+| 4 | `publish_form`: Validate, Save (auto derivation), Publish All with CLOB | Done: tested end to end |
 | 5 | Infolet: extend the OOTB infolet (or deactivate and modify the existing extension), add the new columns, update the SQL to fetch the whole table | Planned |
 | 6 | Report: extend the OOTB report, link the custom infolet, add the columns, check the column data | Planned |
 
@@ -134,6 +142,31 @@ Rules that keep it reusable:
 
 The configure path has not run yet, because Risk was already extended into GRX on the test
 server. The open path is tested.
+
+### Step 3 in detail (`add_fields`)
+
+For each entry in `FORM_FIELDS`: if a field with that label is already on the form, it is
+skipped (so reruns don't duplicate). Otherwise a **Textbox** is dragged from the FIELDS list
+on the left into the `FORM_SECTION` section, then clicked, and in the properties panel on the
+right: Field Label = label, Data Type = data type, Size = size (if given; Number defaults to
+10). The Unique Name is filled in by the designer (e.g. `A_RISK_SCORE`). Nothing is saved, so
+`python main.py add_fields` is a safe preview.
+
+### Step 4 in detail (`publish_form`)
+
+1. **Validate**: expects the "Form is valid" dialog, clicks OK. Any other message fails the step.
+2. **Save**: if the *Mapping Confirmation* dialog appears (it does when new fields were
+   added), clicks **Continue with auto derivation**. A successful save shows **no dialog**:
+   only a green banner that goes "Validating Risk..." > "Saving Risk..." > "Risk has been Saved
+   Successfully." and disappears after ~5 s. The step watches the app's status element
+   (`#announcerPlaceholder`, which keeps the latest banner text) for "Saved Successfully",
+   up to 2 min.
+3. **Publish > All** (the menu shows Form Structure, Custom Javascript, Business Rules, All),
+   then **Deploy with CLOB** in the *Publish* dialog. A "Publishing Form" overlay shows for
+   ~30-40 s, then a dialog says **Form Published Successfully**; the step clicks OK. Waits up
+   to 5 min.
+
+Any message with words like error, failed or invalid fails the step with that message.
 
 ## Troubleshooting
 
