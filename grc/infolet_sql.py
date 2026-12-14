@@ -1,0 +1,104 @@
+"""Add form fields to an infolet's SQL expression, using an LLM.
+
+Interface:
+    missing = missing_columns(sql, attributes)        # fields whose column is not in the SQL yet
+    new_sql = add_columns(provider, prompt_template, sql, missing, hints="")
+
+``add_columns`` asks the LLM for the updated SQL, then checks the answer before it is used:
+it must be a query, keep every bind variable of the original (MetricStream rejects an
+infolet whose parameters are not used), and mention every new mapping attribute.
+No browser code here, so this module is testable on its own.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from pathlib import Path
+
+from grc.llm import LlmProvider
+from grc.model import FieldAttributes
+
+log = logging.getLogger(__name__)
+
+_BIND = re.compile(r"(?<![:\w]):([A-Za-z_]\w*)")
+_FENCE = re.compile(r"^\s*```[\w-]*\s*\n(.*?)\n\s*```\s*$", re.DOTALL)
+
+
+class SqlBuildError(Exception):
+    """The LLM's SQL could not be used."""
+
+
+def contains_column(sql: str, column: str) -> bool:
+    """True if ``column`` appears in ``sql`` as a whole identifier (case-insensitive)."""
+    return re.search(rf"(?<![\w$#]){re.escape(column)}(?![\w$#])", sql, re.IGNORECASE) is not None
+
+
+def missing_columns(sql: str, attributes: list[FieldAttributes]) -> list[FieldAttributes]:
+    return [attr for attr in attributes if not contains_column(sql, attr.mapping_attribute)]
+
+
+def bind_variables(sql: str) -> set[str]:
+    return {name.upper() for name in _BIND.findall(_strip_literals(sql))}
+
+
+def build_prompt(template: str, sql: str, columns: list[FieldAttributes], hints: str = "") -> str:
+    new_columns = json.dumps([attr.to_dict() for attr in columns], indent=2)
+    hint_text = f"Additional guidance:\n{hints}" if hints else ""
+    return (
+        template.replace("{{HINTS}}", hint_text)
+        .replace("{{NEW_COLUMNS}}", new_columns)
+        .replace("{{EXISTING_SQL}}", sql)
+    )
+
+
+def extract_sql(reply: str) -> str:
+    """The SQL from an LLM reply, without Markdown fences or surrounding blank lines."""
+    text = reply.strip()
+    fenced = _FENCE.match(text)
+    if fenced:
+        text = fenced.group(1)
+    return text.strip().rstrip(";").strip()
+
+
+def check_sql(original: str, updated: str, columns: list[FieldAttributes]) -> None:
+    if not re.match(r"^\s*(SELECT|WITH)\b", updated, re.IGNORECASE):
+        raise SqlBuildError(f"LLM reply is not a SELECT query: {updated[:200]!r}")
+    lost = bind_variables(original) - bind_variables(updated)
+    if lost:
+        raise SqlBuildError(f"LLM reply dropped bind variables: {', '.join(sorted(lost))}")
+    absent = [attr.mapping_attribute for attr in columns if not contains_column(updated, attr.mapping_attribute)]
+    if absent:
+        raise SqlBuildError(f"LLM reply does not use the new columns: {', '.join(absent)}")
+
+
+def add_columns(
+    provider: LlmProvider,
+    prompt_template: str,
+    sql: str,
+    columns: list[FieldAttributes],
+    hints: str = "",
+    evidence_dir: Path | None = None,
+) -> str:
+    """Return ``sql`` with ``columns`` added. Writes prompt and reply to ``evidence_dir`` if given."""
+    prompt = build_prompt(prompt_template, sql, columns, hints)
+    log.info(
+        "Asking the LLM (%s) to add %s to the SQL",
+        provider.name, ", ".join(f"{a.label} -> {a.mapping_attribute}" for a in columns),
+    )
+    reply = provider.complete(prompt)
+    if evidence_dir:
+        (evidence_dir / "llm_prompt.txt").write_text(prompt, encoding="utf-8")
+        (evidence_dir / "llm_reply.txt").write_text(reply, encoding="utf-8")
+    updated = extract_sql(reply)
+    check_sql(sql, updated, columns)
+    log.info("LLM returned updated SQL (%d -> %d characters)", len(sql), len(updated))
+    return updated
+
+
+def _strip_literals(sql: str) -> str:
+    """Remove quoted strings and comments, so ':' inside them is not taken as a bind variable."""
+    sql = re.sub(r"'(?:[^']|'')*'", "''", sql)
+    sql = re.sub(r"--[^\n]*", "", sql)
+    return re.sub(r"/\*.*?\*/", "", sql, flags=re.DOTALL)

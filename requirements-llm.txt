@@ -1,0 +1,5 @@
+# Optional: SDKs for LLM_PROVIDER=anthropic / openai / gemini (each is imported only when chosen).
+# LLM_PROVIDER=cli needs none of these.
+anthropic==2.20.0
+openai==3.68.0
+google-genai==3.9.0

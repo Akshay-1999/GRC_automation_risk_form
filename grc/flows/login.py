@@ -2,15 +2,14 @@
 
 import logging
 
-from playwright.sync_api import Page
-
-from grc.config import Settings
+from grc.flows.context import StepContext
 from grc.pages.login_page import LoginPage
 
 log = logging.getLogger(__name__)
 
 
-def run(page: Page, settings: Settings) -> None:
+def run(ctx: StepContext) -> None:
+    page, settings = ctx.page, ctx.settings
     LoginPage(page, settings.signin_url).login(
         settings.username,
         settings.password,

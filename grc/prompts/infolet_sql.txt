@@ -1,0 +1,27 @@
+You are editing the SQL expression of a MetricStream infolet (Oracle SQL).
+
+Task: add the new columns listed below to the existing query, so the infolet also returns them.
+
+Rules:
+- Keep everything that is already in the query: every existing column, alias, join, WHERE
+  condition, bind variable (names starting with ":") and the ORDER BY. Change only what is
+  needed to return the new columns.
+- Each new column's "mapping_attribute" is the database column that holds the field's data.
+  It lives in the form's extension table. If the query already reads other columns from that
+  table (through a join), reuse that join and its alias; do not add a second join to it.
+- Name each new output column with the field's "unique_name" as its alias, unless a column
+  with that alias already exists.
+- If the query has an inner query and an outer SELECT, add the column to both levels, the
+  same way the existing columns are passed through.
+- Do not add a column that the query already returns.
+
+{{HINTS}}
+
+New columns (JSON):
+{{NEW_COLUMNS}}
+
+Existing SQL expression:
+{{EXISTING_SQL}}
+
+Reply with only the complete updated SQL expression: no explanation, no comments about the
+change, no Markdown code fences.

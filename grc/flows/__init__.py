@@ -1,21 +1,20 @@
 """Registry of runnable steps.
 
-Every flow has the same shape: ``run(page, settings) -> None``. It receives a
-signed-in page (except ``login`` itself) and raises on failure. To add a step,
-write ``grc/flows/<name>.py`` with a ``run`` function and register it below,
-naming the steps it needs first in ``requires``. Asking for a step runs its
-prerequisites too, so ``python main.py publish_form`` runs the whole chain.
+Every flow has the same shape: ``run(ctx: StepContext) -> None`` (see context.py:
+page, settings, run folder, shared state). It receives a signed-in page (except
+``login`` itself) and raises on failure. To add a step, write
+``grc/flows/<name>.py`` with a ``run`` function and register it below, naming the
+steps it needs first in ``requires``. Asking for a step runs its prerequisites
+too, so ``python main.py publish_form`` runs the whole chain.
 """
 
 from dataclasses import dataclass
 from typing import Callable
 
-from playwright.sync_api import Page
+from grc.flows import add_fields, collect_field_attributes, login, open_form, publish_form, update_infolet
+from grc.flows.context import StepContext
 
-from grc.config import Settings
-from grc.flows import add_fields, login, open_form, publish_form
-
-Flow = Callable[[Page, Settings], None]
+Flow = Callable[[StepContext], None]
 
 
 @dataclass(frozen=True)
@@ -30,6 +29,9 @@ FLOWS: dict[str, Step] = {
     "open_form": Step(open_form.run, requires=("login",)),
     "add_fields": Step(add_fields.run, requires=("open_form",)),
     "publish_form": Step(publish_form.run, requires=("add_fields",)),
+    # Infolet steps need only the open form, so they also run alone on fields already published.
+    "collect_field_attributes": Step(collect_field_attributes.run, requires=("open_form",)),
+    "update_infolet": Step(update_infolet.run, requires=("collect_field_attributes",)),
 }
 
 

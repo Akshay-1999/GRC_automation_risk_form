@@ -13,6 +13,10 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from grc.model import FieldSpec
+
+__all__ = ["ConfigError", "FieldSpec", "LlmSettings", "Settings", "load_settings", "parse_fields"]
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -20,16 +24,25 @@ class ConfigError(Exception):
     """A required setting is missing or invalid."""
 
 
-@dataclass(frozen=True)
-class FieldSpec:
-    """A field to add to the form. ``size`` None keeps the designer's default."""
-
-    label: str
-    data_type: str  # as shown in the designer's Data Type list, e.g. "Normal Text", "Number"
-    size: int | None = None
-
-
 DEFAULT_FIELDS = "Risk Owner|Normal Text;Risk Score|Number|10"
+DEFAULT_PROMPT_FILE = PROJECT_ROOT / "grc" / "prompts" / "infolet_sql.txt"
+
+
+@dataclass(frozen=True)
+class LlmSettings:
+    """Which LLM writes the infolet SQL. Checked only when a step actually needs the LLM.
+
+    provider: a name registered in grc/llm (anthropic, openai, gemini, cli).
+    API keys are not held here: each provider's SDK reads its own standard variable
+    (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY) from the environment / .env.
+    """
+
+    provider: str = ""
+    model: str = ""
+    effort: str = ""
+    timeout_s: float = 300
+    cli_command: str = ""
+    prompt_file: Path = DEFAULT_PROMPT_FILE
 
 
 @dataclass(frozen=True)
@@ -46,6 +59,11 @@ class Settings:
     form_package: str = "GRX"
     form_section: str = "Additional Details"
     form_fields: tuple[FieldSpec, ...] = ()
+    infolet_name: str = "MS GRX Risk Infolet"
+    infolet_fields: tuple[str, ...] = ()  # labels of form fields to add as infolet columns
+    infolet_sql_hints: str = ""           # extra guidance for the LLM, e.g. which table/join to use
+    infolet_save: bool = False            # False: validate only (preview); True: Save Changes too
+    llm: LlmSettings = field(default_factory=LlmSettings)
     artifacts_dir: Path = PROJECT_ROOT / "artifacts"
 
     @property
@@ -65,6 +83,7 @@ def load_settings(env_file: Path | None = None) -> Settings:
     if missing:
         raise ConfigError(f"Missing required settings in .env: {', '.join(missing)}")
 
+    form_fields = parse_fields(os.getenv("FORM_FIELDS") or DEFAULT_FIELDS)
     return Settings(
         base_url=os.environ["GRC_BASE_URL"].rstrip("/"),
         username=os.environ["GRC_USERNAME"],
@@ -77,7 +96,20 @@ def load_settings(env_file: Path | None = None) -> Settings:
         form_name=os.getenv("FORM_NAME", "Risk").strip(),
         form_package=os.getenv("FORM_PACKAGE", "GRX").strip(),
         form_section=os.getenv("FORM_SECTION", "Additional Details").strip(),
-        form_fields=parse_fields(os.getenv("FORM_FIELDS") or DEFAULT_FIELDS),
+        form_fields=form_fields,
+        infolet_name=os.getenv("INFOLET_NAME", "MS GRX Risk Infolet").strip(),
+        # Default: the fields this run adds to the form.
+        infolet_fields=_as_list("INFOLET_FIELDS") or tuple(spec.label for spec in form_fields),
+        infolet_sql_hints=os.getenv("INFOLET_SQL_HINTS", "").strip(),
+        infolet_save=_as_bool(os.getenv("INFOLET_SAVE", "false")),
+        llm=LlmSettings(
+            provider=os.getenv("LLM_PROVIDER", "").strip().lower(),
+            model=os.getenv("LLM_MODEL", "").strip(),
+            effort=os.getenv("LLM_EFFORT", "").strip().lower(),
+            timeout_s=_as_float("LLM_TIMEOUT_SECONDS", 300),
+            cli_command=os.getenv("LLM_CLI_COMMAND", "").strip(),
+            prompt_file=_as_path("LLM_PROMPT_FILE", DEFAULT_PROMPT_FILE),
+        ),
     )
 
 
@@ -100,6 +132,19 @@ def parse_fields(raw: str) -> tuple[FieldSpec, ...]:
     if not fields:
         raise ConfigError("FORM_FIELDS is empty")
     return tuple(fields)
+
+
+def _as_list(key: str) -> tuple[str, ...]:
+    """A ``;``-separated setting as a tuple of non-empty, trimmed items."""
+    return tuple(item.strip() for item in os.getenv(key, "").split(";") if item.strip())
+
+
+def _as_path(key: str, default: Path) -> Path:
+    raw = os.getenv(key, "").strip()
+    if not raw:
+        return default
+    path = Path(raw)
+    return path if path.is_absolute() else PROJECT_ROOT / path
 
 
 def _as_bool(value: str) -> bool:

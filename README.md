@@ -17,6 +17,7 @@ cd GRC_automation_risk_form
 py -3.12 -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
+pip install -r requirements-llm.txt   # only for LLM_PROVIDER=anthropic/openai/gemini
 python -m playwright install chromium
 copy .env.example .env   # then fill in GRC_USERNAME / GRC_PASSWORD
 ```
@@ -35,6 +36,10 @@ python main.py login         # run named steps; each step's prerequisites run fi
 python main.py open_form     # sign in, then open (or first extend) the form
 python main.py add_fields    # ...then add the fields (preview: nothing is saved)
 python main.py publish_form  # ...then validate, save and publish (changes the server)
+python main.py update_infolet  # sign in, open the form, read the fields' mapping attributes,
+                               # then add them to the infolet SQL and validate it
+                               # (saved only with INFOLET_SAVE=true)
+python main.py publish_form update_infolet  # the whole chain
 ```
 
 Settings in `.env`:
@@ -52,6 +57,17 @@ Settings in `.env`:
 | `FORM_PACKAGE` | Package the extended form lives in | `GRX` |
 | `FORM_SECTION` | Form section the new fields go into | `Additional Details` |
 | `FORM_FIELDS` | Fields to add, `label\|data type\|size` separated by `;` (size optional) | `Risk Owner\|Normal Text;Risk Score\|Number\|10` |
+| `INFOLET_NAME` | Infolet to add the fields to (exact title in the Infolets list) | `MS GRX Risk Infolet` |
+| `INFOLET_FIELDS` | Form field labels to add as infolet columns, separated by `;` | the `FORM_FIELDS` labels |
+| `INFOLET_SQL_HINTS` | Extra guidance for the LLM, e.g. the table and join the columns come from | none |
+| `INFOLET_SAVE` | `false`: stop after Validate (preview). `true`: Save Changes, then reopen the infolet and check the columns were saved | `false` |
+| `LLM_PROVIDER` | Who writes the updated SQL: `anthropic`, `openai`, `gemini` or `cli` | required for `update_infolet` when a column is missing |
+| `LLM_MODEL` | Model name. `anthropic` defaults to `claude-opus-5-5`; `openai` and `gemini` need one | per provider |
+| `LLM_EFFORT` | `anthropic` only: `low` … `max` | `high` |
+| `LLM_CLI_COMMAND` | `cli` only: a command that reads the prompt on stdin, e.g. `claude -p`, `gemini`, `codex exec -` | none |
+| `LLM_TIMEOUT_SECONDS` | Longest wait for the LLM's answer | `300` |
+| `LLM_PROMPT_FILE` | Prompt template (`{{EXISTING_SQL}}`, `{{NEW_COLUMNS}}`, `{{HINTS}}`) | `grc/prompts/infolet_sql.txt` |
+| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY` | API key for the chosen provider (read by its SDK) | none |
 
 ## Run evidence (logs, screenshots, report)
 
@@ -75,7 +91,12 @@ Open `report.html` in a browser to review a run. If a step fails, its screenshot
 ```
 main.py                 CLI: picks which steps to run
 grc/
-  config.py             load_settings(): reads .env (later: Excel)
+  config.py             load_settings(): reads .env (later: Excel); LlmSettings
+  model.py              plain data: FieldSpec, FieldAttributes, ValidationResult
+  infolet_sql.py        missing_columns() / add_columns(): LLM edits the SQL, answer is checked
+  llm/                  LLM providers by LLM_PROVIDER: get_provider(settings.llm).complete(prompt)
+    anthropic_provider.py, openai_provider.py, gemini_provider.py, cli_provider.py
+  prompts/infolet_sql.txt  prompt template for the SQL change (edit without touching code)
   runner.py             run_flows(names, settings): one browser, runs steps in order,
                         signs in first, skips the rest after a failure,
                         pauses CLOSE_DELAY_SECONDS before closing the browser
@@ -85,15 +106,22 @@ grc/
     settings_menu.py    open_configuration(page, "Forms" | "Infolets" | "Reports" | ...)
     forms_list_page.py  FormsListPage.search(text, package) / .row(name) -> FormRow
                         FormRow.is_configurable() / .configure_into(package) / .open()
-    form_designer_page.py  FormDesignerPage: wait_until_open, has_field, add_textbox,
-                        validate, save, publish_all
-    widgets.py          dropdowns, drag-and-drop and dialog helpers shared by all pages
-  flows/                One file per step, each exposing run(page, settings)
+    form_designer_page.py  FormDesignerPage: wait_until_open, has_field, field_attributes,
+                        add_textbox, validate, save, publish_all
+    infolets_list_page.py  InfoletsListPage.search(name) / .row(name) -> InfoletRow
+                        InfoletRow.is_active() / .deactivate() / .open() -> InfoletEditor
+    infolet_editor_page.py InfoletEditor: go_to_configuration, sql, set_sql, validate, discard
+    widgets.py          dropdowns, drag-and-drop, dialog helpers; app_dialog_message() reads
+                        MetricStream's message pop-up word for word
+  flows/                One file per step, each exposing run(ctx: StepContext)
+    context.py          StepContext: page, settings, run_dir (evidence), state (passed between steps)
     __init__.py         FLOWS registry: step name -> Step(run, requires), in run order
     login.py            Step 1: sign in, then pause POST_LOGIN_WAIT_SECONDS
     open_form.py        Step 2: open the extended form, extending it first if needed
     add_fields.py       Step 3: add FORM_FIELDS to FORM_SECTION (skips existing labels)
     publish_form.py     Step 4: Validate > Save > Publish (All, Deploy with CLOB)
+    collect_field_attributes.py  Step 5a: read INFOLET_FIELDS' mapping attributes from the designer
+    update_infolet.py   Step 5b: deactivate if active, add missing columns to the SQL (LLM), Validate
 artifacts/runs/         One folder per run (git-ignored)
 ```
 
@@ -109,7 +137,8 @@ Rules that keep it reusable:
 ### Adding a step
 
 1. Add any new screen as a class in `grc/pages/` (selectors and waits live there).
-2. Create `grc/flows/<step_name>.py` with `def run(page: Page, settings: Settings) -> None`.
+2. Create `grc/flows/<step_name>.py` with `def run(ctx: StepContext) -> None` (`ctx.page`,
+   `ctx.settings`, `ctx.run_dir` for evidence files, `ctx.state` to hand values to later steps).
    Raise an exception if the step fails; log what it does with `logging.getLogger(__name__)`.
 3. Register it in `FLOWS` in `grc/flows/__init__.py`, in run order, with the steps it
    needs in `requires` (e.g. `Step(my_step.run, requires=("open_form",))`).
@@ -124,7 +153,9 @@ Rules that keep it reusable:
 | 2 | `open_form`: open the extended form, extending it first if needed (details below) | Done: open path tested; configure path untested |
 | 3 | `add_fields`: add Risk Owner (Normal Text) and Risk Score (Number, size 10) to Additional Details | Done: tested (no save) |
 | 4 | `publish_form`: Validate, Save (auto derivation), Publish All with CLOB | Done: tested end to end |
-| 5 | Infolet: extend the OOTB infolet (or deactivate and modify the existing extension), add the new columns, update the SQL to fetch the whole table | Planned |
+| 5a | `collect_field_attributes`: read each field's Unique Name and Mapping Attribute; saved to `field_attributes.json` | Done: tested |
+| 5b | `update_infolet`: deactivate `INFOLET_NAME` if active, add the missing columns to its SQL with the LLM, Validate (details below) | Done: tested; deactivate path untested (the infolet was already inactive) |
+| 5c | Infolet: Save Changes, Columns page, reactivate | Planned |
 | 6 | Report: extend the OOTB report, link the custom infolet, add the columns, check the column data | Planned |
 
 ### Step 2 in detail (`open_form`)
@@ -168,6 +199,36 @@ right: Field Label = label, Data Type = data type, Size = size (if given; Number
 
 Any message with words like error, failed or invalid fails the step with that message.
 
+### Step 5 in detail (`collect_field_attributes`, `update_infolet`)
+
+1. **Read the attributes** (5a), on the open Risk form: click each `INFOLET_FIELDS` field and read
+   Field Label, Unique Name, Size and **Mapping Attribute** (the database column, e.g.
+   `A_RISK_OWNER_X11`). A field with no Mapping Attribute has not been saved yet: run `publish_form` first.
+   This happens before the infolet is opened, so the infolet editor is never left half-way.
+2. **Infolet** (5b): Settings > Configuration > Infolets, search `INFOLET_NAME` (the list filters on Enter).
+   If the row shows **Active**, three-dot menu > **Deactivate**; otherwise carry on. Open it, **Next** to
+   the Configuration page.
+3. **SQL**: a field whose Mapping Attribute already appears in the SQL is skipped (so reruns add nothing
+   twice). If any are missing, the prompt in `LLM_PROMPT_FILE` (existing SQL + the missing columns as JSON
+   + `INFOLET_SQL_HINTS`) goes to `LLM_PROVIDER`. Its answer is used only if it is a SELECT, keeps every
+   bind variable (`:LOGIN_ID`, ...) of the original, and uses every new column; otherwise the step fails
+   before anything is typed into MetricStream.
+4. **Validate**: passes on **Valid Infolet**. Otherwise the step fails with what MetricStream showed, word
+   for word, e.g. `Invalid Infolet - The following paraments are not used in the Infolet query : ...`.
+5. **Save** (only with `INFOLET_SAVE=true`, and only after Valid Infolet): Save Changes, answering any
+   dialog and recording its text in `infolet_save.txt`. Then the infolet is reopened and the step passes
+   only if the saved SQL contains every new column (`infolet_sql_saved.sql`). With `INFOLET_SAVE=false`
+   nothing is saved.
+
+If the infolet is Active and a report depends on it, MetricStream refuses to deactivate it; the step
+fails with MetricStream's dependency list (e.g. `PERMIT / LICENSE REPORT - Input Infolet`).
+
+Evidence in the run folder: `field_attributes.json`, `infolet_sql_original.sql`, `infolet_sql_updated.sql`,
+`llm_prompt.txt`, `llm_reply.txt`, `infolet_validation.txt`.
+
+The LLM path was tested with Claude (`claude -p`) on the real Risk infolet SQL with the two columns
+removed: it added both columns and the `A_MS_GRX_RISK` join, and MetricStream returned Valid Infolet.
+
 ## Troubleshooting
 
 | Problem | Fix |
@@ -177,3 +238,5 @@ Any message with words like error, failed or invalid fails the step with that me
 | Browser never opens / `Executable doesn't exist` | `python -m playwright install chromium` |
 | A step fails | Open the run's `report.html`: the failed screenshot shows the screen at the time, and `run.log` has the full traceback |
 | Timeouts on a slow server | Raise `DEFAULT_TIMEOUT_MS` in `.env` |
+| `Set LLM_PROVIDER in .env` | Choose `anthropic`, `openai`, `gemini` or `cli` (only needed when a column is missing from the SQL) |
+| `claude ... does not support this model; version ... or newer is required` | Run `claude update`, or pin a model: `LLM_CLI_COMMAND=claude -p --model claude-opus-4-8` |

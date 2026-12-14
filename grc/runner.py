@@ -16,6 +16,7 @@ from playwright.sync_api import sync_playwright
 
 from grc.config import Settings
 from grc.flows import FLOWS, plan as plan_steps
+from grc.flows.context import StepContext
 from grc.reporting import recorded_run
 
 log = logging.getLogger(__name__)
@@ -50,11 +51,12 @@ def run_flows(names: list[str], settings: Settings) -> None:
             context.set_default_timeout(settings.default_timeout_ms)
             page = context.new_page()
             log.info("Browser started (headless=%s)", settings.headless)
+            ctx = StepContext(page=page, settings=settings, run_dir=run.dir)
             try:
                 for index, name in enumerate(plan):
                     try:
                         with run.step(name, page):
-                            FLOWS[name].run(page, settings)
+                            FLOWS[name].run(ctx)
                     except Exception:
                         for remaining in plan[index + 1:]:
                             run.skip(remaining)

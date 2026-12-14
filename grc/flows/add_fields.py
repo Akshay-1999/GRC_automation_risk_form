@@ -8,15 +8,14 @@ publish, or run this step alone as a preview.
 
 import logging
 
-from playwright.sync_api import Page
-
-from grc.config import Settings
+from grc.flows.context import StepContext
 from grc.pages.form_designer_page import FormDesignerPage
 
 log = logging.getLogger(__name__)
 
 
-def run(page: Page, settings: Settings) -> None:
+def run(ctx: StepContext) -> None:
+    page, settings = ctx.page, ctx.settings
     designer = FormDesignerPage(page)
     for spec in settings.form_fields:
         if designer.has_field(spec.label):

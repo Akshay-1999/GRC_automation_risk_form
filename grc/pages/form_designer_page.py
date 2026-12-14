@@ -4,6 +4,7 @@ Interface:
     designer = FormDesignerPage(page)
     designer.wait_until_open("Risk", "GRX")     # check the right form loaded
     designer.has_field("Risk Score")            # any field on the form with that label
+    designer.field_attributes("Risk Score")     # FieldAttributes(label, unique_name, mapping_attribute, size)
     designer.add_textbox("Additional Details", FieldSpec("Risk Score", "Number", 10))
     designer.validate()                         # Validate > "Form is valid" > OK
     designer.save()                             # Save (+ Mapping Confirmation > auto derivation)
@@ -21,7 +22,7 @@ import time
 from playwright.sync_api import Locator, Page, expect
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
-from grc.config import FieldSpec
+from grc.model import FieldAttributes, FieldSpec
 from grc.pages.widgets import (
     click_modal_button,
     drag_and_drop,
@@ -50,6 +51,8 @@ class FormDesignerPage:
     _PALETTE_TEXTBOX = 'li.form-component[type="TEXTBOX"]'
     _PROP_LABEL = 'input[key-attr="label"]:visible'
     _PROP_SIZE = 'input[key-attr="maxlength"]:visible'
+    _PROP_UNIQUE_NAME = 'input[key-attr="result_column_name"]:visible'
+    _PROP_MAPPING = 'input[key-attr="mapping-attribute"]:visible'
     _VALIDATE = "#validate"
     _SAVE = "#save"
     _PUBLISH = "#btn-publish"
@@ -92,6 +95,44 @@ class FormDesignerPage:
     def has_field(self, label: str) -> bool:
         labels = self._page.locator(f"{self._FIELD} {self._FIELD_LABEL}").filter(has_text=exact_text(label))
         return labels.count() > 0
+
+    def field_attributes(self, label: str, timeout_ms: int = 10_000) -> FieldAttributes:
+        """Click the field labelled ``label`` and read its properties panel.
+
+        Raises FormDesignerError if the field is not on the form, or if it has no
+        Mapping Attribute yet (the form must be saved after a field is added).
+        """
+        page = self._page
+        field = page.locator(self._FIELD).filter(
+            has=page.locator(self._FIELD_LABEL, has_text=exact_text(label))
+        )
+        if field.count() == 0:
+            raise FormDesignerError(f"No field labelled '{label}' on the form")
+        field.first.scroll_into_view_if_needed()
+        field.first.locator(".field-label").first.click()
+
+        label_input = page.locator(self._PROP_LABEL)
+        try:
+            expect(label_input).to_have_value(exact_text(label), timeout=timeout_ms)
+        except AssertionError as exc:
+            raise FormDesignerError(f"Properties panel did not show field '{label}'") from exc
+
+        attrs = FieldAttributes(
+            label=label_input.input_value().strip(),
+            unique_name=self._input_value(self._PROP_UNIQUE_NAME),
+            mapping_attribute=self._input_value(self._PROP_MAPPING),
+            size=self._input_value(self._PROP_SIZE),
+        )
+        if not attrs.mapping_attribute:
+            raise FormDesignerError(
+                f"Field '{label}' has no Mapping Attribute yet: save and publish the form first"
+            )
+        log.info("Field '%s': unique name %s, mapping attribute %s", label, attrs.unique_name, attrs.mapping_attribute)
+        return attrs
+
+    def _input_value(self, selector: str) -> str:
+        box = self._page.locator(selector)
+        return box.first.input_value().strip() if box.count() else ""
 
     def add_textbox(self, section: str, spec: FieldSpec) -> None:
         """Drag a Textbox into ``section`` and set its label, data type and size."""

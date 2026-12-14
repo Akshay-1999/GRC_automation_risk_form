@@ -44,27 +44,64 @@ class FormsListPage:
         if package:
             pick_select2_option(page, package_filter.locator("input.select2-input"), package)
 
+        before = self._results_snapshot()
         page.locator(self._APPLY).click()
-        self._wait_for_results()
+        self._wait_for_results(previous=before)
         log.info("Filter applied: %s", page.locator(self._RESULT_COUNT).first.inner_text().strip())
 
-    def row(self, name: str) -> FormRow | None:
+    def row(self, name: str, package: str | None = None, prefer_configurable: bool = False) -> FormRow | None:
+        """The form titled exactly ``name``, or None.
+
+        ``package``: only a row in that package counts, so a list that still shows other
+        packages (e.g. the original form in GRC) can never hand back the wrong form.
+        ``prefer_configurable``: when several match, take one with a Configure button.
+        """
         rows = self._page.locator(self._ROW).filter(
             has=self._page.locator(self._ROW_TITLE, has_text=exact_text(name))
         )
-        count = rows.count()
-        if count == 0:
-            log.info("No form named '%s' in the results", name)
+        matches = [FormRow(self._page, rows.nth(i), name) for i in range(rows.count())]
+        if package:
+            others = [m.package for m in matches if m.package.lower() != package.lower()]
+            if others:
+                log.info("Ignoring '%s' in other package(s): %s", name, ", ".join(others))
+            matches = [m for m in matches if m.package.lower() == package.lower()]
+        if not matches:
+            log.info("No form named '%s'%s in the results", name, f" in package {package}" if package else "")
             return None
-        if count > 1:
-            log.warning("%d forms named '%s'; using the first", count, name)
-        return FormRow(self._page, rows.first, name)
+        if prefer_configurable:
+            matches.sort(key=lambda m: not m.is_configurable())
+        if len(matches) > 1:
+            log.warning("%d forms named '%s'; using the one in package %s", len(matches), name, matches[0].package)
+        return matches[0]
 
-    def _wait_for_results(self, settle_s: float = 1.5, timeout_s: float = 30) -> None:
-        """Wait until the 'N Forms found' text exists and stops changing."""
+    def _results_snapshot(self) -> tuple[str, int] | None:
+        count = self._page.locator(self._RESULT_COUNT).first
+        if not count.is_visible():
+            return None
+        return count.inner_text(), self._page.locator(self._ROW).count()
+
+    def _wait_for_results(
+        self,
+        previous: tuple[str, int] | None = None,
+        settle_s: float = 1.5,
+        change_timeout_s: float = 10,
+        timeout_s: float = 30,
+    ) -> None:
+        """Wait until the list has changed from ``previous`` (the list before Apply), then
+        until the 'N Forms found' text stops changing.
+
+        If it does not change within ``change_timeout_s`` (a new filter can match the same
+        number of forms), carry on: row(..., package=...) still refuses other packages.
+        """
         page = self._page
         count = page.locator(self._RESULT_COUNT).first
         count.wait_for(state="visible", timeout=timeout_s * 1000)
+        deadline = time.monotonic() + change_timeout_s
+        if previous is not None:
+            while self._results_snapshot() == previous and time.monotonic() < deadline:
+                page.wait_for_timeout(250)
+            if self._results_snapshot() == previous:
+                log.info("Result list unchanged after Apply (%s); using it as shown", previous[0].strip())
         deadline = time.monotonic() + timeout_s
         last, stable_since = None, time.monotonic()
         while time.monotonic() < deadline:

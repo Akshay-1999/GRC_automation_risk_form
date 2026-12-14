@@ -10,9 +10,7 @@ Passes when the Form Designer shows FORM_NAME in FORM_PACKAGE.
 
 import logging
 
-from playwright.sync_api import Page
-
-from grc.config import Settings
+from grc.flows.context import StepContext
 from grc.pages.form_designer_page import FormDesignerPage
 from grc.pages.forms_list_page import FormsListPage
 from grc.pages.settings_menu import open_configuration
@@ -24,18 +22,19 @@ class FormNotFoundError(Exception):
     """The form to extend could not be found in the Forms list."""
 
 
-def run(page: Page, settings: Settings) -> None:
+def run(ctx: StepContext) -> None:
+    page, settings = ctx.page, ctx.settings
     name, package = settings.form_name, settings.form_package
 
     open_configuration(page, "Forms")
     forms = FormsListPage(page)
     forms.search(name, package=package)
-    row = forms.row(name)
+    row = forms.row(name, package=package)
 
     if row is None:
         log.info("'%s' is not in package %s yet; looking for the original form", name, package)
         forms.search(name)
-        row = forms.row(name)
+        row = forms.row(name, prefer_configurable=True)
         if row is None:
             raise FormNotFoundError(f"No form named '{name}' in any package")
         if not row.is_configurable():
@@ -51,7 +50,7 @@ def run(page: Page, settings: Settings) -> None:
         if not designer.appears_within(10_000):
             log.info("Configure finished on the Forms list; opening the new form")
             forms.search(name, package=package)
-            new_row = forms.row(name)
+            new_row = forms.row(name, package=package)
             if new_row is None:
                 raise FormNotFoundError(f"'{name}' did not appear in package {package} after Configure")
             new_row.open()

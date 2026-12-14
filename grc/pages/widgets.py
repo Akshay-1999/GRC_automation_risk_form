@@ -72,6 +72,56 @@ def modal_text(modal: Locator) -> str:
     return " ".join(modal.inner_text().split())
 
 
+_APP_DIALOG = "#modal-util:visible"
+
+
+def app_dialog(page: Page, timeout_ms: int = 0) -> Locator | None:
+    """MetricStream's shared message dialog (errors, confirmations), if it is showing.
+
+    With ``timeout_ms`` > 0, waits up to that long for it to appear.
+    """
+    dialog = page.locator(_APP_DIALOG)
+    if timeout_ms > 0:
+        try:
+            dialog.first.wait_for(state="visible", timeout=timeout_ms)
+        except Exception:
+            return None
+    return dialog.first if dialog.count() else None
+
+
+def app_dialog_message(dialog: Locator) -> str:
+    """The dialog's message exactly as shown, without its buttons."""
+    body = dialog.locator("#dialogSubTitle, #dialogBodyText, .modal-sub-title")
+    text = " ".join(body.all_inner_texts()) if body.count() else dialog.inner_text()
+    return " ".join(text.split())
+
+
+def newest_dialog(page: Page, timeout_ms: int = 0) -> Locator | None:
+    """The most recently opened visible dialog of any kind, if one is showing.
+
+    Use this after an action that may answer with a dialog whose look is not known in
+    advance; read it with dialog_text() so the message is reported as shown.
+    """
+    dialogs = page.locator(".modal:visible")
+    if timeout_ms > 0:
+        try:
+            dialogs.first.wait_for(state="visible", timeout=timeout_ms)
+        except Exception:
+            return None
+    return dialogs.last if dialogs.count() else None
+
+
+def dialog_text(dialog: Locator) -> str:
+    """All text a dialog shows (title, message, any table), without its button captions."""
+    return dialog.evaluate(
+        """d => {
+             const buttons = new Set([...d.querySelectorAll('button, .btn')].map(b => b.innerText.trim()));
+             return d.innerText.split('\\n').map(s => s.trim())
+                     .filter(s => s && !buttons.has(s)).join(' | ');
+           }"""
+    )
+
+
 def click_modal_button(modal: Locator, name: str | re.Pattern[str]) -> None:
     pattern = name if isinstance(name, re.Pattern) else exact_text(name)
     button = modal.get_by_role("button", name=pattern)
