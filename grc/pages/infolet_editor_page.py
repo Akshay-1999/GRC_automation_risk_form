@@ -220,6 +220,8 @@ class InfoletEditor:
             dialog = newest_dialog(page)
             if dialog is not None and not dialog.filter(has_text=self._TITLE_TEXT).count():
                 text = dialog_text(dialog)
+                if not text:
+                    continue  # it closed before it could be read
                 seen.append(text)
                 log.info("Save dialog: %s", text)
                 if handled >= 3:

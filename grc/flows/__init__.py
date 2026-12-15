@@ -15,6 +15,7 @@ from grc.flows import (
     activate_infolet,
     add_fields,
     collect_field_attributes,
+    create_report,
     login,
     open_form,
     publish_form,
@@ -41,6 +42,8 @@ FLOWS: dict[str, Step] = {
     "collect_field_attributes": Step(collect_field_attributes.run, requires=("open_form",)),
     "update_infolet": Step(update_infolet.run, requires=("collect_field_attributes",)),
     "activate_infolet": Step(activate_infolet.run, requires=("update_infolet",)),
+    # Needs only sign-in, so it also runs alone on an infolet that is already active.
+    "create_report": Step(create_report.run, requires=("login",)),
 }
 
 

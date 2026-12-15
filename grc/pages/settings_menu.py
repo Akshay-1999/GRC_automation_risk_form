@@ -20,6 +20,18 @@ _CONFIGURATION_TAB = '#settings a[href="#Configurations"]'
 
 def open_configuration(page: Page, item: str) -> None:
     log.info("Opening Settings > Configuration > %s", item)
-    page.locator(_SETTINGS_ICON).click()
-    page.locator(_CONFIGURATION_TAB).click()
+    tab = page.locator(_CONFIGURATION_TAB)
+    for attempt in range(2):
+        page.locator(_SETTINGS_ICON).click()
+        try:
+            tab.wait_for(state="visible", timeout=5_000)
+            break
+        except Exception:
+            # The first click can be spent closing something on the page (e.g. a focused
+            # dropdown) instead of opening the menu: close it and try once more.
+            if attempt:
+                raise
+            log.info("Settings menu did not open; trying again")
+            page.keyboard.press("Escape")
+    tab.click()
     page.locator(f'#settings a[title="{item}"]').click()

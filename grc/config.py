@@ -78,6 +78,16 @@ class Settings:
     # Automatic fix rounds when MetricStream rejects the SQL (Validate) or the column labels
     # (Save): the LLM proposes a fix, it is checked, then tried. 0: stop at the first error.
     infolet_fix_attempts: int = 2
+    # When MetricStream refuses to deactivate the infolet (e.g. a report depends on it):
+    # "continue" updates the SQL with the infolet active; "stop" fails the step.
+    infolet_deactivate_refused: str = "continue"
+    # Report step: the out-of-the-box report to duplicate, and the new report's identity.
+    report_source_name: str = "MS_GRC_Risk Report"   # Name (not title) of the report to copy
+    report_source_package: str = "GRC"
+    report_title: str = "Risk Information Report"
+    report_name: str = "MS_GRX_RISK_INFORMATION_REPORT"
+    report_package: str = "GRX"
+    report_infolet: str = "MS GRX Risk Infolet"      # data source of the new report
     llm: LlmSettings = field(default_factory=LlmSettings)
     artifacts_dir: Path = PROJECT_ROOT / "artifacts"
 
@@ -124,6 +134,14 @@ def load_settings(env_file: Path | None = None) -> Settings:
         infolet_column_labels=_as_mapping("INFOLET_COLUMN_LABELS"),
         infolet_label_fix_prefix=os.getenv("INFOLET_LABEL_FIX_PREFIX", "").strip(),
         infolet_fix_attempts=_as_int("INFOLET_FIX_ATTEMPTS", 2),
+        infolet_deactivate_refused=_as_choice("INFOLET_DEACTIVATE_REFUSED", ("continue", "stop"), "continue"),
+        report_source_name=os.getenv("REPORT_SOURCE_NAME", "MS_GRC_Risk Report").strip(),
+        report_source_package=os.getenv("REPORT_SOURCE_PACKAGE", "GRC").strip(),
+        report_title=os.getenv("REPORT_TITLE", "Risk Information Report").strip(),
+        report_name=os.getenv("REPORT_NAME", "MS_GRX_RISK_INFORMATION_REPORT").strip(),
+        # Defaults follow the form's package and the infolet this run updates.
+        report_package=(os.getenv("REPORT_PACKAGE") or os.getenv("FORM_PACKAGE") or "GRX").strip(),
+        report_infolet=(os.getenv("REPORT_INFOLET") or os.getenv("INFOLET_NAME") or "MS GRX Risk Infolet").strip(),
         llm=LlmSettings(
             provider=os.getenv("LLM_PROVIDER", "").strip().lower(),
             model=os.getenv("LLM_MODEL", "").strip(),
@@ -172,6 +190,13 @@ def _as_mapping(key: str) -> dict[str, str]:
             raise ConfigError(f"{key} entry {item!r} must be 'NAME=VALUE'")
         mapping[name.upper()] = value
     return mapping
+
+
+def _as_choice(key: str, choices: tuple[str, ...], default: str) -> str:
+    value = (os.getenv(key) or default).strip().lower()
+    if value not in choices:
+        raise ConfigError(f"{key} must be one of {', '.join(choices)}, got {value!r}")
+    return value
 
 
 def _as_path(key: str, default: Path) -> Path:

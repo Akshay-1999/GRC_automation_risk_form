@@ -27,7 +27,7 @@ from grc import infolet_sql
 from grc.infolet_labels import LabelFixError, fix_labels, labels_named
 from grc.flows.collect_field_attributes import STATE_KEY
 from grc.flows.context import StepContext
-from grc.flows.update_infolet import SQL_UP_TO_DATE, find_infolet
+from grc.flows.update_infolet import SQL_CHANGED, SQL_UP_TO_DATE, find_infolet
 from grc.llm import LlmError, get_provider
 from grc.model import FieldAttributes
 from grc.pages.infolet_editor_page import InfoletEditor
@@ -50,9 +50,14 @@ def run(ctx: StepContext) -> None:
 
     row = find_infolet(ctx)
     log.info("Infolet '%s' status: %s", row.name, row.status())
-    if row.is_active():
+    was_active = row.is_active()
+    if was_active and not ctx.state.get(SQL_CHANGED):
         log.info("Infolet is already active: nothing to do")
         return
+    if was_active:
+        # It stayed active while its SQL changed (deactivation was refused): its columns
+        # still have to be saved so the new ones exist; no activation needed afterwards.
+        log.info("Infolet is active but its SQL changed in this run: saving its columns")
 
     editor = row.open()
     editor.go_to_columns()
@@ -83,7 +88,11 @@ def run(ctx: StepContext) -> None:
     else:
         log.info("Columns saved (%d columns)", len(columns))
 
-    find_infolet(ctx).activate()
+    row = find_infolet(ctx)
+    if row.is_active():
+        log.info("Infolet is active (status: %s)", row.status())
+        return
+    row.activate()
 
 
 def _save_columns(ctx: StepContext, editor: InfoletEditor, columns: dict[str, str]) -> tuple[InfoletEditor, list[str]]:

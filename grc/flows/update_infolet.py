@@ -1,7 +1,9 @@
 """Step 5b: add the new fields to the infolet's SQL expression, validate it, and save it.
 
 1. Settings > Configuration > Infolets, search INFOLET_NAME.
-2. If it is Active, deactivate it (three-dot menu > Deactivate); otherwise carry on.
+2. If it is Active, deactivate it (three-dot menu > Deactivate). If MetricStream refuses (e.g.
+   a report uses the infolet), INFOLET_DEACTIVATE_REFUSED=continue (default) logs its reason
+   and updates the SQL with the infolet active; "stop" fails the step.
 3. Open it (Edit Infolet), Next to the Configuration page.
 4. For each field from step 5a whose Mapping Attribute is not in the SQL yet, ask the LLM
    (LLM_PROVIDER) to add it. Fields already in the SQL are skipped, so reruns add nothing twice.
@@ -26,7 +28,7 @@ from grc.flows.context import StepContext
 from grc.llm import LlmError, get_provider
 from grc.model import FieldAttributes
 from grc.pages.infolet_editor_page import InfoletEditor
-from grc.pages.infolets_list_page import InfoletRow, InfoletsListPage
+from grc.pages.infolets_list_page import InfoletRow, InfoletsListPage, InfoletStateError
 from grc.pages.settings_menu import open_configuration
 
 log = logging.getLogger(__name__)
@@ -34,6 +36,8 @@ log = logging.getLogger(__name__)
 # ctx.state key: True when the infolet's saved SQL already has every field (nothing to add, or
 # added and saved); False when the updated SQL was only validated (INFOLET_SAVE=false).
 SQL_UP_TO_DATE = "infolet_sql_up_to_date"
+# ctx.state key: True when this run saved a changed SQL (its columns must be saved again).
+SQL_CHANGED = "infolet_sql_changed"
 
 
 class InfoletNotFoundError(Exception):
@@ -57,7 +61,13 @@ def run(ctx: StepContext) -> None:
     row = find_infolet(ctx)
     log.info("Infolet '%s' status: %s", row.name, row.status())
     if row.is_active():
-        row.deactivate()
+        try:
+            row.deactivate()
+        except InfoletStateError as exc:
+            if settings.infolet_deactivate_refused == "stop":
+                raise
+            log.warning("Updating the SQL with the infolet active (INFOLET_DEACTIVATE_REFUSED=continue): %s", exc)
+            row = find_infolet(ctx)
     else:
         log.info("Infolet is not active: no need to deactivate")
 
@@ -101,6 +111,7 @@ def run(ctx: StepContext) -> None:
         editor.discard()
     _verify_saved(ctx, missing, messages)
     ctx.state[SQL_UP_TO_DATE] = True
+    ctx.state[SQL_CHANGED] = True
 
 
 def _validate_and_fix(

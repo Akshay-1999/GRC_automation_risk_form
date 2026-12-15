@@ -108,18 +108,45 @@ def newest_dialog(page: Page, timeout_ms: int = 0) -> Locator | None:
             dialogs.first.wait_for(state="visible", timeout=timeout_ms)
         except Exception:
             return None
-    return dialogs.last if dialogs.count() else None
-
-
-def dialog_text(dialog: Locator) -> str:
-    """All text a dialog shows (title, message, any table), without its button captions."""
-    return dialog.evaluate(
-        """d => {
-             const buttons = new Set([...d.querySelectorAll('button, .btn')].map(b => b.innerText.trim()));
-             return d.innerText.split('\\n').map(s => s.trim())
-                     .filter(s => s && !buttons.has(s)).join(' | ');
-           }"""
+    # Pin the locator to this one element: ".modal:visible >> last" would move to the dialog
+    # underneath (e.g. the editor) once this one closes, so waiting for it to close would
+    # wait for the wrong window. Finding and marking happen in one call in the page, so a
+    # dialog that closes in between cannot leave the marking waiting for nothing.
+    global _dialog_seq
+    _dialog_seq += 1
+    tag = str(_dialog_seq)
+    found = page.evaluate(
+        """tag => {
+             const shown = [...document.querySelectorAll('.modal')].filter(e =>
+               e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden');
+             if (!shown.length) return false;
+             shown[shown.length - 1].setAttribute('data-grc-dialog', tag);
+             return true;
+           }""",
+        tag,
     )
+    return page.locator(f'.modal[data-grc-dialog="{tag}"]') if found else None
+
+
+_dialog_seq = 0
+
+
+def dialog_text(dialog: Locator, timeout_ms: int = 2_000) -> str:
+    """All text a dialog shows (title, message, any table), without its button captions.
+
+    "" if the dialog is gone (it can close between being found and being read).
+    """
+    try:
+        return dialog.evaluate(
+            """d => {
+                 const buttons = new Set([...d.querySelectorAll('button, .btn')].map(b => b.innerText.trim()));
+                 return d.innerText.split('\\n').map(s => s.trim())
+                         .filter(s => s && !buttons.has(s)).join(' | ');
+               }""",
+            timeout=timeout_ms,
+        )
+    except Exception:
+        return ""
 
 
 def click_modal_button(modal: Locator, name: str | re.Pattern[str]) -> None:

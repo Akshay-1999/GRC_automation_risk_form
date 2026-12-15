@@ -58,6 +58,10 @@ Settings in `.env`:
 | `FORM_PACKAGE` | Package the extended form lives in | `GRX` |
 | `FORM_SECTION` | Form section the new fields go into | `Additional Details` |
 | `FORM_FIELDS` | Fields to add, `label\|data type\|size` separated by `;` (size optional) | `Risk Owner\|Normal Text;Risk Score\|Number\|10` |
+| `REPORT_SOURCE_NAME`, `REPORT_SOURCE_PACKAGE` | The report to copy, by its Name (not title) and package | `MS_GRC_Risk Report`, `GRC` |
+| `REPORT_TITLE`, `REPORT_NAME` | Title and Name of the new report | `Risk Information Report`, `MS_GRX_RISK_INFORMATION_REPORT` |
+| `REPORT_PACKAGE` | Package of the new report | `FORM_PACKAGE` |
+| `REPORT_INFOLET` | Data source of the new report | `INFOLET_NAME` |
 | `RECORD_VIDEO` | Record the browser session to `recording.webm` in the run folder | `false` |
 | `RECORD_TRACE` | Write a Playwright trace (`trace.zip`: each action with screenshots, page snapshot and network) to the run folder; open with `playwright show-trace <path>`. Starts after sign-in, so the password is not in it | `false` |
 | `INFOLET_NAME` | Infolet to add the fields to (exact title in the Infolets list) | `MS GRX Risk Infolet` |
@@ -66,6 +70,7 @@ Settings in `.env`:
 | `INFOLET_ALIAS_STRIP_PREFIX` | New column alias = the field's Unique Name without this prefix, e.g. `A.A_RISK_IMPACT_X13 AS RISK_IMPACT`; the LLM's SQL is rejected if it uses another alias. Empty keeps the Unique Name | `A_` |
 | `INFOLET_COLUMN_LABELS` | Columns page labels to set before saving, `COLUMN=LABEL;COLUMN=LABEL`, e.g. `CREATED_BY=RISK_CREATED_BY` | none |
 | `INFOLET_LABEL_FIX_PREFIX` | Fallback when no LLM is set up or its label fix fails the checks: a label MetricStream's message names becomes prefix + label (`CREATED_BY` -> `RISK_CREATED_BY`). Also the style the LLM is asked to follow. Empty: no fallback | empty |
+| `INFOLET_DEACTIVATE_REFUSED` | When MetricStream refuses to deactivate the infolet (a report or another object depends on it): `continue` logs its reason and updates the SQL with the infolet active, then saves its columns; `stop` fails the step | `continue` |
 | `INFOLET_FIX_ATTEMPTS` | Automatic fix rounds when MetricStream rejects the SQL at Validate or the column labels at Save: the LLM gets the message as shown, its fix is checked, then tried again. `0`: stop at the first error | `2` |
 | `INFOLET_SAVE` | `false`: stop after Validate (preview). `true`: Save Changes, then reopen the infolet and check the columns were saved | `false` |
 | `LLM_PROVIDER` | Who writes the updated SQL: `anthropic`, `openai`, `gemini` or `cli` | required for `update_infolet` when a column is missing |
@@ -247,8 +252,22 @@ Any message with words like error, failed or invalid fails the step with that me
    those checks, `INFOLET_LABEL_FIX_PREFIX` is applied to the label the message names. Renames are in
    `run.log` and `infolet_columns_save.txt`.
 
-If the infolet is Active and a report depends on it, MetricStream refuses to deactivate it; the step
-fails with MetricStream's dependency list (e.g. `PERMIT / LICENSE REPORT - Input Infolet`).
+7. **Report** (`create_report`, step 6): Settings > Configuration > Reports.
+   - If `REPORT_NAME` already exists in `REPORT_PACKAGE`, it is reused. Otherwise `REPORT_SOURCE_NAME`
+     is duplicated (three-dot menu > Duplicate) with Title `REPORT_TITLE`, Name `REPORT_NAME` and
+     Package `REPORT_PACKAGE`, and the copy must then appear in the list.
+   - Data Source: if it is not `REPORT_INFOLET`, the current infolet is removed and `REPORT_INFOLET`
+     chosen (MetricStream then clears the columns). If it already is, it is left alone, so a rerun
+     keeps the columns and their labels.
+   - Next > Next to Data Setup > Add Columns: every column not in the report yet is moved across
+     (`>>`) and applied. After new fields, only they are added.
+   - Publish (only if something changed). Passes when the reopened report uses `REPORT_INFOLET` and
+     Add Columns has nothing left to add. Evidence: `report_columns_added.json`, `report_publish.txt`.
+
+If the infolet is Active and a report depends on it, MetricStream refuses to deactivate it and lists
+the dependencies (e.g. `PERMIT / LICENSE REPORT - Input Infolet`). With `INFOLET_DEACTIVATE_REFUSED=continue`
+the SQL is then updated with the infolet active (the save is still checked by reopening it), and
+`activate_infolet` saves the columns again; with `stop` the step fails with that list.
 
 Evidence in the run folder: `field_attributes.json`, `infolet_sql_original.sql`, `infolet_sql_updated.sql`,
 `llm_prompt.txt`, `llm_reply.txt`, `infolet_validation.txt`.
