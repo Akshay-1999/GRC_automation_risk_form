@@ -3,11 +3,15 @@
 Interface:
     missing = missing_columns(sql, attributes)        # fields whose column is not in the SQL yet
     new_sql = add_columns(provider, prompt_template, sql, missing, hints="")
+    fixed = fix_sql(provider, fix_template, original, rejected_sql, error, new_columns)
 
 ``add_columns`` asks the LLM for the updated SQL, then checks the answer before it is used:
 it must be a query, keep every bind variable of the original (MetricStream rejects an
 infolet whose parameters are not used), and select every new mapping attribute under the
 alias column_alias() gives it (Unique Name without INFOLET_ALIAS_STRIP_PREFIX).
+``fix_sql`` is used when MetricStream rejects the SQL at Validate: the LLM gets the message as
+shown and returns a corrected SQL, which must pass the same checks and also keep every
+output alias of the original query (reports depend on those names).
 No browser code here, so this module is testable on its own.
 """
 
@@ -126,6 +130,63 @@ def add_columns(
     check_sql(sql, updated, columns, alias_strip_prefix)
     log.info("LLM returned updated SQL (%d -> %d characters)", len(sql), len(updated))
     return updated
+
+
+_CANNOT_FIX = re.compile(r"^\s*CANNOT_FIX\s*:?\s*(.*)", re.IGNORECASE | re.DOTALL)
+_ALIAS = re.compile(r"\bAS\s+(\"?)([A-Za-z_][\w$#]*)\1", re.IGNORECASE)
+
+
+def output_aliases(sql: str) -> set[str]:
+    """Names given with ``AS name`` in the query (quoted strings and comments ignored)."""
+    return {match.group(2).upper() for match in _ALIAS.finditer(_strip_literals(sql))}
+
+
+def check_fix(
+    original: str, rejected: str, fixed: str, columns: list[FieldAttributes], alias_strip_prefix: str = ""
+) -> None:
+    """A corrected SQL must pass check_sql, keep the original's aliases, and differ from the rejected one."""
+    check_sql(original, fixed, columns, alias_strip_prefix)
+    lost = output_aliases(original) - output_aliases(fixed)
+    if lost:
+        raise SqlBuildError(f"LLM fix dropped or renamed columns: {', '.join(sorted(lost))}")
+    if " ".join(fixed.split()).upper() == " ".join(rejected.split()).upper():
+        raise SqlBuildError("LLM fix returned the rejected SQL unchanged")
+
+
+def fix_sql(
+    provider: LlmProvider,
+    prompt_template: str,
+    original: str,
+    rejected: str,
+    error: str,
+    columns: list[FieldAttributes],
+    hints: str = "",
+    evidence_dir: Path | None = None,
+    attempt: int = 1,
+    alias_strip_prefix: str = "",
+) -> str:
+    """Return ``rejected`` corrected for MetricStream's ``error``. Raises SqlBuildError if unusable."""
+    new_columns = json.dumps(
+        [{**attr.to_dict(), "alias": column_alias(attr, alias_strip_prefix)} for attr in columns], indent=2
+    )
+    prompt = (
+        prompt_template.replace("{{ERROR}}", error)
+        .replace("{{HINTS}}", f"Additional guidance:\n{hints}" if hints else "")
+        .replace("{{NEW_COLUMNS}}", new_columns)
+        .replace("{{CURRENT_SQL}}", rejected)
+    )
+    log.info("Asking the LLM (%s) to fix the SQL (attempt %d): %s", provider.name, attempt, error)
+    reply = provider.complete(prompt)
+    if evidence_dir:
+        (evidence_dir / f"llm_sql_fix_{attempt}_prompt.txt").write_text(prompt, encoding="utf-8")
+        (evidence_dir / f"llm_sql_fix_{attempt}_reply.txt").write_text(reply, encoding="utf-8")
+    cannot = _CANNOT_FIX.match(reply)
+    if cannot:
+        raise SqlBuildError(f"LLM says the SQL cannot fix this: {cannot.group(1).strip() or 'no reason given'}")
+    fixed = extract_sql(reply)
+    check_fix(original, rejected, fixed, columns, alias_strip_prefix)
+    log.info("LLM returned a corrected SQL (%d characters)", len(fixed))
+    return fixed
 
 
 def _strip_literals(sql: str) -> str:

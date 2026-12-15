@@ -58,13 +58,19 @@ Settings in `.env`:
 | `FORM_PACKAGE` | Package the extended form lives in | `GRX` |
 | `FORM_SECTION` | Form section the new fields go into | `Additional Details` |
 | `FORM_FIELDS` | Fields to add, `label\|data type\|size` separated by `;` (size optional) | `Risk Owner\|Normal Text;Risk Score\|Number\|10` |
+| `RECORD_VIDEO` | Record the browser session to `recording.webm` in the run folder | `false` |
+| `RECORD_TRACE` | Write a Playwright trace (`trace.zip`: each action with screenshots, page snapshot and network) to the run folder; open with `playwright show-trace <path>`. Starts after sign-in, so the password is not in it | `false` |
 | `INFOLET_NAME` | Infolet to add the fields to (exact title in the Infolets list) | `MS GRX Risk Infolet` |
 | `INFOLET_FIELDS` | Form field labels to add as infolet columns, separated by `;` | the `FORM_FIELDS` labels |
 | `INFOLET_SQL_HINTS` | Extra guidance for the LLM, e.g. the table and join the columns come from | none |
 | `INFOLET_ALIAS_STRIP_PREFIX` | New column alias = the field's Unique Name without this prefix, e.g. `A.A_RISK_IMPACT_X13 AS RISK_IMPACT`; the LLM's SQL is rejected if it uses another alias. Empty keeps the Unique Name | `A_` |
+| `INFOLET_COLUMN_LABELS` | Columns page labels to set before saving, `COLUMN=LABEL;COLUMN=LABEL`, e.g. `CREATED_BY=RISK_CREATED_BY` | none |
+| `INFOLET_LABEL_FIX_PREFIX` | Fallback when no LLM is set up or its label fix fails the checks: a label MetricStream's message names becomes prefix + label (`CREATED_BY` -> `RISK_CREATED_BY`). Also the style the LLM is asked to follow. Empty: no fallback | empty |
+| `INFOLET_FIX_ATTEMPTS` | Automatic fix rounds when MetricStream rejects the SQL at Validate or the column labels at Save: the LLM gets the message as shown, its fix is checked, then tried again. `0`: stop at the first error | `2` |
 | `INFOLET_SAVE` | `false`: stop after Validate (preview). `true`: Save Changes, then reopen the infolet and check the columns were saved | `false` |
 | `LLM_PROVIDER` | Who writes the updated SQL: `anthropic`, `openai`, `gemini` or `cli` | required for `update_infolet` when a column is missing |
 | `LLM_MODEL` | Model name. `anthropic` defaults to `claude-opus-5-5`; `openai` and `gemini` need one | per provider |
+| `LLM_SQL_FIX_PROMPT_FILE`, `LLM_LABEL_FIX_PROMPT_FILE` | Prompts for the two automatic fixes | `grc/prompts/infolet_sql_fix.txt`, `infolet_labels_fix.txt` |
 | `LLM_EFFORT` | `anthropic` only: `low` … `max` | `high` |
 | `LLM_CLI_COMMAND` | `cli` only: a command that reads the prompt on stdin, e.g. `claude -p`, `gemini`, `codex exec -` | none |
 | `LLM_TIMEOUT_SECONDS` | Longest wait for the LLM's answer | `300` |
@@ -218,8 +224,12 @@ Any message with words like error, failed or invalid fails the step with that me
    bind variable (`:LOGIN_ID`, ...) of the original, and selects every new column under its alias
    (`A.A_RISK_IMPACT_X13 AS RISK_IMPACT`, see `INFOLET_ALIAS_STRIP_PREFIX`); otherwise the step fails
    before anything is typed into MetricStream.
-4. **Validate**: passes on **Valid Infolet**. Otherwise the step fails with what MetricStream showed, word
-   for word, e.g. `Invalid Infolet - The following paraments are not used in the Infolet query : ...`.
+4. **Validate**: passes on **Valid Infolet**. Otherwise the LLM gets MetricStream's message as shown
+   (e.g. `ORA-00936: missing expression`) and returns a corrected SQL. The fix is used only if it keeps
+   every bind variable, every existing column alias and the new columns, and actually changes
+   something; then Validate runs again, up to `INFOLET_FIX_ATTEMPTS` times. Every fix is in the run
+   folder (`llm_sql_fix_<n>_prompt.txt`, `_reply.txt`, `infolet_sql_fix_<n>.sql`). If it still fails,
+   the step stops with what MetricStream showed, word for word.
 5. **Save** (only with `INFOLET_SAVE=true`, and only after Valid Infolet): Save Changes, answering any
    dialog and recording its text in `infolet_save.txt`. Then the infolet is reopened and the step passes
    only if the saved SQL contains every new column (`infolet_sql_saved.sql`). With `INFOLET_SAVE=false`
@@ -229,9 +239,13 @@ Any message with words like error, failed or invalid fails the step with that me
    does nothing if the infolet is already Active. Otherwise opens the **Columns** page, checks every new
    column is listed under its alias (`infolet_columns.json`), clicks **Save Changes** (messages in
    `infolet_columns_save.txt`), then three-dot menu > **Activate**. Passes when the row shows the green
-   **Active** label; otherwise fails with MetricStream's dialog as shown. Column labels that MetricStream
-   reserves (e.g. `CREATED_BY`: *"Column label CREATED_BY is a reserved word"*) must be renamed once on the
-   Columns page, e.g. to `RISK_CREATED_BY`; the automation keeps existing labels.
+   **Active** label; otherwise fails with MetricStream's dialog as shown. Labels in `INFOLET_COLUMN_LABELS`
+   are set before saving. If Save is refused (e.g. *"Column label CREATED_BY is a reserved word"*), the
+   LLM gets the message and the column list and proposes new labels. They are used only if they touch
+   existing columns, only the labels the message names, are plain identifiers and create no duplicates;
+   then Save runs again, up to `INFOLET_FIX_ATTEMPTS` times. Without an LLM, or if its answer fails
+   those checks, `INFOLET_LABEL_FIX_PREFIX` is applied to the label the message names. Renames are in
+   `run.log` and `infolet_columns_save.txt`.
 
 If the infolet is Active and a report depends on it, MetricStream refuses to deactivate it; the step
 fails with MetricStream's dependency list (e.g. `PERMIT / LICENSE REPORT - Input Infolet`).

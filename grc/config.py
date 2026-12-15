@@ -26,6 +26,8 @@ class ConfigError(Exception):
 
 DEFAULT_FIELDS = "Risk Owner|Normal Text;Risk Score|Number|10"
 DEFAULT_PROMPT_FILE = PROJECT_ROOT / "grc" / "prompts" / "infolet_sql.txt"
+DEFAULT_SQL_FIX_PROMPT_FILE = PROJECT_ROOT / "grc" / "prompts" / "infolet_sql_fix.txt"
+DEFAULT_LABEL_FIX_PROMPT_FILE = PROJECT_ROOT / "grc" / "prompts" / "infolet_labels_fix.txt"
 
 
 @dataclass(frozen=True)
@@ -43,6 +45,8 @@ class LlmSettings:
     timeout_s: float = 300
     cli_command: str = ""
     prompt_file: Path = DEFAULT_PROMPT_FILE
+    sql_fix_prompt_file: Path = DEFAULT_SQL_FIX_PROMPT_FILE      # SQL rejected by Validate
+    label_fix_prompt_file: Path = DEFAULT_LABEL_FIX_PROMPT_FILE  # column labels rejected by Save
 
 
 @dataclass(frozen=True)
@@ -55,6 +59,8 @@ class Settings:
     default_timeout_ms: int = 30_000
     post_login_wait_s: float = 5
     close_delay_s: float = 5
+    record_video: bool = False  # recording.webm of the whole browser session, in the run folder
+    record_trace: bool = False  # trace.zip (Playwright trace: every action, DOM snapshot, network)
     form_name: str = "Risk"
     form_package: str = "GRX"
     form_section: str = "Additional Details"
@@ -64,6 +70,14 @@ class Settings:
     infolet_sql_hints: str = ""           # extra guidance for the LLM, e.g. which table/join to use
     infolet_save: bool = False            # False: validate only (preview); True: Save Changes too
     infolet_alias_strip_prefix: str = "A_"  # column alias = Unique Name without this prefix
+    # Columns page labels to set before saving, {column name: label}, e.g. {"CREATED_BY": "RISK_CREATED_BY"}.
+    infolet_column_labels: dict[str, str] = field(default_factory=dict)
+    # When MetricStream rejects a label it names on screen, rename it to this prefix + label and
+    # save again. Empty: do not rename; the step stops with MetricStream's message.
+    infolet_label_fix_prefix: str = ""
+    # Automatic fix rounds when MetricStream rejects the SQL (Validate) or the column labels
+    # (Save): the LLM proposes a fix, it is checked, then tried. 0: stop at the first error.
+    infolet_fix_attempts: int = 2
     llm: LlmSettings = field(default_factory=LlmSettings)
     artifacts_dir: Path = PROJECT_ROOT / "artifacts"
 
@@ -94,6 +108,8 @@ def load_settings(env_file: Path | None = None) -> Settings:
         default_timeout_ms=_as_int("DEFAULT_TIMEOUT_MS", 30_000),
         post_login_wait_s=_as_float("POST_LOGIN_WAIT_SECONDS", 5),
         close_delay_s=_as_float("CLOSE_DELAY_SECONDS", 5),
+        record_video=_as_bool(os.getenv("RECORD_VIDEO", "false")),
+        record_trace=_as_bool(os.getenv("RECORD_TRACE", "false")),
         form_name=os.getenv("FORM_NAME", "Risk").strip(),
         form_package=os.getenv("FORM_PACKAGE", "GRX").strip(),
         form_section=os.getenv("FORM_SECTION", "Additional Details").strip(),
@@ -105,6 +121,9 @@ def load_settings(env_file: Path | None = None) -> Settings:
         infolet_save=_as_bool(os.getenv("INFOLET_SAVE", "false")),
         # Set but empty means "keep the Unique Name as it is".
         infolet_alias_strip_prefix=os.getenv("INFOLET_ALIAS_STRIP_PREFIX", "A_").strip(),
+        infolet_column_labels=_as_mapping("INFOLET_COLUMN_LABELS"),
+        infolet_label_fix_prefix=os.getenv("INFOLET_LABEL_FIX_PREFIX", "").strip(),
+        infolet_fix_attempts=_as_int("INFOLET_FIX_ATTEMPTS", 2),
         llm=LlmSettings(
             provider=os.getenv("LLM_PROVIDER", "").strip().lower(),
             model=os.getenv("LLM_MODEL", "").strip(),
@@ -112,6 +131,8 @@ def load_settings(env_file: Path | None = None) -> Settings:
             timeout_s=_as_float("LLM_TIMEOUT_SECONDS", 300),
             cli_command=os.getenv("LLM_CLI_COMMAND", "").strip(),
             prompt_file=_as_path("LLM_PROMPT_FILE", DEFAULT_PROMPT_FILE),
+            sql_fix_prompt_file=_as_path("LLM_SQL_FIX_PROMPT_FILE", DEFAULT_SQL_FIX_PROMPT_FILE),
+            label_fix_prompt_file=_as_path("LLM_LABEL_FIX_PROMPT_FILE", DEFAULT_LABEL_FIX_PROMPT_FILE),
         ),
     )
 
@@ -140,6 +161,17 @@ def parse_fields(raw: str) -> tuple[FieldSpec, ...]:
 def _as_list(key: str) -> tuple[str, ...]:
     """A ``;``-separated setting as a tuple of non-empty, trimmed items."""
     return tuple(item.strip() for item in os.getenv(key, "").split(";") if item.strip())
+
+
+def _as_mapping(key: str) -> dict[str, str]:
+    """A ``;``-separated list of ``NAME=VALUE`` pairs, names upper-cased."""
+    mapping = {}
+    for item in _as_list(key):
+        name, sep, value = (part.strip() for part in item.partition("="))
+        if not sep or not name or not value:
+            raise ConfigError(f"{key} entry {item!r} must be 'NAME=VALUE'")
+        mapping[name.upper()] = value
+    return mapping
 
 
 def _as_path(key: str, default: Path) -> Path:

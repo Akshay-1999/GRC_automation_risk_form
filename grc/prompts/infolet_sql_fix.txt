@@ -1,0 +1,23 @@
+You are fixing the SQL expression of a MetricStream infolet (Oracle SQL).
+
+MetricStream rejected the SQL below when it was validated. Its message, exactly as shown:
+{{ERROR}}
+
+Task: change the SQL so that MetricStream accepts it, and change nothing else.
+
+Rules:
+- Keep every existing column and its alias, every join, WHERE condition, bind variable
+  (names starting with ":") and the ORDER BY. Reports depend on these names.
+- Keep the new columns listed below, each under exactly its "alias".
+- Fix only what the message points to. If the message cannot be fixed by changing the SQL
+  alone, reply with exactly: CANNOT_FIX: <one line saying why>
+{{HINTS}}
+
+New columns that must stay (JSON):
+{{NEW_COLUMNS}}
+
+SQL expression that was rejected:
+{{CURRENT_SQL}}
+
+Reply with only the complete corrected SQL expression (or the CANNOT_FIX line): no
+explanation, no Markdown code fences.

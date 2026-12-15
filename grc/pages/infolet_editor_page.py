@@ -6,6 +6,7 @@ Interface:
     editor.go_to_configuration()      # Next, from Basic Information to the SQL expression
     editor.go_to_columns()            # Next again, to the Columns page
     editor.columns()                  # {column name: column label}
+    editor.set_column_label("CREATED_BY", "RISK_CREATED_BY")
     sql = editor.sql()
     editor.set_sql(new_sql)
     result = editor.validate()        # ValidationResult(valid, message as shown on screen)
@@ -27,6 +28,7 @@ from grc.pages.widgets import (
     app_dialog_message,
     click_modal_button,
     dialog_text,
+    error_banner_details,
     newest_dialog,
 )
 
@@ -54,6 +56,10 @@ class InfoletEditor:
 
     def __init__(self, page: Page) -> None:
         self._page = page
+        # After save(): True if the server accepted the save request, False if it refused it,
+        # None if no save request was seen. MetricStream's editor sometimes stays open after a
+        # successful save (a script error on its side), so the dialog alone is not the answer.
+        self.server_accepted: bool | None = None
 
     def wait_until_open(self, name: str, timeout_ms: int = 60_000) -> None:
         heading = self._page.locator(self._DIALOG).get_by_text(self._TITLE_TEXT).first
@@ -111,6 +117,21 @@ class InfoletEditor:
         )
         return {name: label for name, label in names if name}
 
+    def set_column_label(self, column: str, label: str) -> None:
+        """Type a new label for one column on the Columns page (kept until Save Changes)."""
+        rows = self._page.locator(self._COLUMN_ROWS)
+        row = rows.filter(has=self._page.locator(f'td.textbox-noneditable[title="{column}" i]')).first
+        if row.count() == 0:
+            raise InfoletEditorError(f"Column {column} is not on the Columns page")
+        cell = row.locator("td.textbox.editable")
+        cell.click()
+        box = cell.locator("input")
+        box.wait_for(state="visible", timeout=5_000)
+        box.fill(label)
+        box.press("Enter")
+        expect(cell).to_have_text(label, timeout=5_000)
+        log.info("Column %s label set to %s", column, label)
+
     def sql(self) -> str:
         return self._page.locator(self._SQL).input_value()
 
@@ -157,21 +178,44 @@ class InfoletEditor:
         log.info("Validate result: %s (%s)", "VALID" if valid else "INVALID", shown)
         return ValidationResult(valid=valid, message=shown)
 
-    def save(self, timeout_ms: int = 60_000) -> list[str]:
+    def save(self, timeout_ms: int = 60_000, settle_ms: int = 5_000) -> list[str]:
         """Click Save Changes and answer any dialog MetricStream shows.
 
-        Returns the text of every dialog and status message shown, as shown. Whether the
-        save really worked is checked by the caller by reopening the infolet, not by
-        interpreting these messages.
+        Returns every message shown because of this click, as shown: dialogs, and any text that
+        appears anywhere on the page after the click (status bar, inline errors, notices), so
+        no message wording or location is assumed and text already on screen is not taken for
+        a result. Whether the save really worked is checked by the caller (reopening the
+        infolet, or its status), not by interpreting these messages. If the editor is still
+        open ``settle_ms`` after the last new message, MetricStream has answered: return then.
         """
         page = self._page
         editor = page.locator(self._DIALOG).filter(has_text=self._TITLE_TEXT)
         seen: list[str] = []
+        before = set(self._screen_lines()) | set(error_banner_details(page))
+        saves: list[tuple[int, float]] = []  # (HTTP status, when) of each save request (PUT)
+
+        def on_response(response) -> None:
+            if response.request.method == "PUT" and "/api/" in response.url and "/infolets/" in response.url:
+                saves.append((response.status, time.monotonic()))
+
+        self.server_accepted = None
+        page.on("response", on_response)
+        try:
+            return self._save(editor, seen, before, saves, timeout_ms, settle_ms)
+        finally:
+            page.remove_listener("response", on_response)
+            if saves:
+                self.server_accepted = 200 <= saves[-1][0] < 300
+                log.info("Server answer to the save: HTTP %s", saves[-1][0])
+
+    def _save(self, editor, seen, before, saves, timeout_ms, settle_ms) -> list[str]:
+        page = self._page
         log.info("Clicking Save Changes")
         page.locator(self._SAVE).click()
 
         deadline = time.monotonic() + timeout_ms / 1000
         handled = 0
+        last_message = 0.0
         while time.monotonic() < deadline:
             dialog = newest_dialog(page)
             if dialog is not None and not dialog.filter(has_text=self._TITLE_TEXT).count():
@@ -183,23 +227,38 @@ class InfoletEditor:
                 click_modal_button(dialog, _CONFIRM)
                 dialog.wait_for(state="hidden")
                 handled += 1
+                before.update(text.split(" | "))
+                last_message = time.monotonic()
                 continue
-            status = self._status()
-            if status and status not in seen:
-                seen.append(status)
-                log.info("Save status: %s", status)
             if editor.count() == 0:
                 log.info("Edit Infolet closed after Save")
+                return seen
+            # Error details first: the banner shows only a summary and keeps them collapsed.
+            for line in [*error_banner_details(page), *self._screen_lines()]:
+                if line not in before:
+                    before.add(line)
+                    seen.append(line)
+                    log.info("Save message: %s", line)
+                    last_message = time.monotonic()
+            if saves and 200 <= saves[-1][0] < 300 and time.monotonic() - saves[-1][1] > settle_ms / 1000:
+                log.info("Server accepted the save but the editor is still open")
+                return seen
+            if seen and time.monotonic() - last_message > settle_ms / 1000:
+                log.info("Edit Infolet still open after Save")
                 return seen
             page.wait_for_timeout(500)
         log.info("Edit Infolet still open %d s after Save", timeout_ms // 1000)
         return seen
 
-    def _status(self) -> str:
-        status = self._page.locator("#announcerPlaceholder")
-        text = (status.text_content() or "") if status.count() else ""
-        text = " ".join(text.split())
-        return "" if text.lower() in {"", "loading..."} else text
+    def _screen_lines(self) -> list[str]:
+        """Every visible line of text on the page, trimmed (progress text left out)."""
+        lines = self._page.evaluate("() => (document.body.innerText || '').split('\\n')")
+        out = []
+        for line in lines:
+            line = " ".join(line.split())
+            if 2 < len(line) <= 500 and line.lower().rstrip(".") not in {"loading", "saving", "please wait"}:
+                out.append(line)
+        return out
 
     def discard(self) -> None:
         """Close the dialog without saving."""

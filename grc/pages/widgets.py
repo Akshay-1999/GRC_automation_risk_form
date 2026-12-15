@@ -128,3 +128,28 @@ def click_modal_button(modal: Locator, name: str | re.Pattern[str]) -> None:
     if not button.count():
         button = modal.locator("button, a.btn").filter(has_text=pattern)
     button.first.click()
+
+
+def error_banner_details(page: Page) -> list[str]:
+    """The individual errors listed in MetricStream's visible error banners.
+
+    The banner (``.ms-error``) shows only a summary ("There are 1 errors in this page"); the
+    errors themselves sit in its collapsed ``.ms-error__content``, hidden until expanded.
+    They are read from the page as they are, whatever they say, without expanding anything.
+    """
+    return page.evaluate(
+        """() => {
+             const out = [];
+             for (const banner of document.querySelectorAll('.ms-error')) {
+               if (!banner.offsetParent) continue;  // not on screen
+               const content = banner.querySelector('.ms-error__content');
+               if (!content) continue;
+               const items = content.querySelectorAll('.error');
+               for (const item of (items.length ? items : [content])) {
+                 const text = (item.textContent || '').replace(/\\s+/g, ' ').trim();
+                 if (text) out.push(text);
+               }
+             }
+             return out;
+           }"""
+    )

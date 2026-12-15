@@ -5,14 +5,17 @@
 3. Open it (Edit Infolet), Next to the Configuration page.
 4. For each field from step 5a whose Mapping Attribute is not in the SQL yet, ask the LLM
    (LLM_PROVIDER) to add it. Fields already in the SQL are skipped, so reruns add nothing twice.
-5. Put the updated SQL in the expression box and click Validate. Fails with the message
-   MetricStream showed unless it says "Valid Infolet".
+5. Put the updated SQL in the expression box and click Validate. If MetricStream rejects it,
+   the LLM gets the message as shown and corrects the SQL (checked: binds, new columns and
+   every existing alias kept), and Validate runs again, up to INFOLET_FIX_ATTEMPTS times.
+   Then the step fails with the message MetricStream showed.
 6. INFOLET_SAVE=true: Save Changes, then reopen the infolet and check every new column is
    in the saved SQL (the save is judged by that, not by any message's wording).
    INFOLET_SAVE=false (default): stop after Validate; nothing is saved.
 
 Evidence in the run folder: infolet_sql_original.sql, infolet_sql_updated.sql,
-llm_prompt.txt, llm_reply.txt, infolet_validation.txt, infolet_save.txt.
+llm_prompt.txt, llm_reply.txt, llm_sql_fix_<n>_prompt/reply.txt, infolet_validation.txt,
+infolet_save.txt.
 """
 
 import logging
@@ -20,7 +23,7 @@ import logging
 from grc import infolet_sql
 from grc.flows.collect_field_attributes import STATE_KEY
 from grc.flows.context import StepContext
-from grc.llm import get_provider
+from grc.llm import LlmError, get_provider
 from grc.model import FieldAttributes
 from grc.pages.infolet_editor_page import InfoletEditor
 from grc.pages.infolets_list_page import InfoletRow, InfoletsListPage
@@ -67,27 +70,22 @@ def run(ctx: StepContext) -> None:
         if attr not in missing:
             log.info("'%s' (%s) is already in the SQL: skipping", attr.label, attr.mapping_attribute)
 
+    current = original
     if missing:
         template = settings.llm.prompt_file.read_text(encoding="utf-8")
-        updated = infolet_sql.add_columns(
+        current = infolet_sql.add_columns(
             get_provider(settings.llm), template, original, missing,
             hints=settings.infolet_sql_hints, evidence_dir=ctx.run_dir,
             alias_strip_prefix=settings.infolet_alias_strip_prefix,
         )
-        (ctx.run_dir / "infolet_sql_updated.sql").write_text(updated, encoding="utf-8")
-        editor.set_sql(updated)
+        (ctx.run_dir / "infolet_sql_updated.sql").write_text(current, encoding="utf-8")
+        editor.set_sql(current)
     else:
         log.info("All fields are already in the SQL: no LLM call needed")
 
-    result = editor.validate()
-    (ctx.run_dir / "infolet_validation.txt").write_text(
-        f"{'VALID' if result.valid else 'INVALID'}\n{result.message}\n", encoding="utf-8"
-    )
-    if not result.valid:
-        raise InfoletValidationError(f"MetricStream rejected the SQL expression: {result.message}")
-    log.info("Infolet SQL is valid: %s", result.message)
+    current = _validate_and_fix(ctx, editor, original, current, missing)
 
-    if not missing:
+    if current == original:
         ctx.state[SQL_UP_TO_DATE] = True
         editor.discard()
         log.info("Nothing to save: the SQL already has every field")
@@ -103,6 +101,40 @@ def run(ctx: StepContext) -> None:
         editor.discard()
     _verify_saved(ctx, missing, messages)
     ctx.state[SQL_UP_TO_DATE] = True
+
+
+def _validate_and_fix(
+    ctx: StepContext, editor: InfoletEditor, original: str, current: str, added: list[FieldAttributes]
+) -> str:
+    """Validate; on rejection let the LLM correct the SQL and retry. Returns the accepted SQL."""
+    settings = ctx.settings
+    evidence = ctx.run_dir / "infolet_validation.txt"
+    log_lines: list[str] = []
+    for attempt in range(settings.infolet_fix_attempts + 1):
+        result = editor.validate()
+        log_lines.append(f"{'VALID' if result.valid else 'INVALID'}: {result.message}")
+        evidence.write_text("\n".join(log_lines) + "\n", encoding="utf-8")
+        if result.valid:
+            log.info("Infolet SQL is valid: %s", result.message)
+            return current
+        if attempt == settings.infolet_fix_attempts:
+            break
+        try:
+            template = settings.llm.sql_fix_prompt_file.read_text(encoding="utf-8")
+            current = infolet_sql.fix_sql(
+                get_provider(settings.llm), template, original, current, result.message, added,
+                hints=settings.infolet_sql_hints, evidence_dir=ctx.run_dir, attempt=attempt + 1,
+                alias_strip_prefix=settings.infolet_alias_strip_prefix,
+            )
+        except (LlmError, infolet_sql.SqlBuildError) as exc:
+            log_lines.append(f"AI fix not used: {exc}")
+            evidence.write_text("\n".join(log_lines) + "\n", encoding="utf-8")
+            raise InfoletValidationError(
+                f"MetricStream rejected the SQL expression: {result.message} (AI fix not used: {exc})"
+            ) from exc
+        (ctx.run_dir / f"infolet_sql_fix_{attempt + 1}.sql").write_text(current, encoding="utf-8")
+        editor.set_sql(current)
+    raise InfoletValidationError(f"MetricStream rejected the SQL expression: {result.message}")
 
 
 def find_infolet(ctx: StepContext) -> InfoletRow:

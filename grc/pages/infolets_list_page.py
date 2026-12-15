@@ -28,6 +28,10 @@ log = logging.getLogger(__name__)
 class InfoletStateError(Exception):
     """MetricStream did not change the infolet's status as asked."""
 
+
+class InfoletListError(Exception):
+    """The Infolets list did not show the search results."""
+
 # Buttons that confirm a MetricStream dialog.
 _CONFIRM = re.compile(r"^\s*(ok|yes|deactivate|confirm|continue)\s*$", re.IGNORECASE)
 
@@ -43,21 +47,37 @@ class InfoletsListPage:
         page.wait_for_url(self._URL)
         page.locator(self._SEARCH).wait_for(state="visible")
 
-    def search(self, text: str) -> None:
-        """Filter the list by ``text``; returns once the rows match it."""
+    def search(self, text: str, timeout_ms: int = 30_000) -> None:
+        """Filter the list by ``text``; returns once the server's results are on screen.
+
+        The rows already showing are marked first and only rows drawn after the server's
+        reply are accepted: the old list can contain the same infolet with an out-of-date
+        status (e.g. right after its columns were saved), so matching titles is not enough.
+        """
         page = self._page
         log.info("Searching infolets for '%s'", text)
+        page.evaluate(
+            "sel => document.querySelectorAll(sel).forEach(e => e.setAttribute('data-grc-stale', '1'))",
+            self._ROW,
+        )
         box = page.locator(self._SEARCH)
         box.fill(text)
-        box.press("Enter")  # the list filters on Enter; Apply Filters ignores the search box
-        # Done when every listed row contains the search text (true for an empty list too).
-        titles = page.locator(f"{self._ROW} {self._ROW_TITLE}")
-        page.wait_for_function(
-            """([sel, text]) => [...document.querySelectorAll(sel)]
-                 .every(e => e.textContent.toLowerCase().includes(text.toLowerCase()))""",
-            arg=[f"{self._ROW} {self._ROW_TITLE}", text],
-        )
-        log.info("%d infolet(s) listed", titles.count())
+        with page.expect_response(
+            lambda r: r.request.method == "GET" and "search_text=" in r.url, timeout=timeout_ms
+        ):
+            box.press("Enter")  # the list filters on Enter; Apply Filters ignores the search box
+        try:
+            # Old rows gone, and every new row matches (true for an empty list too).
+            page.wait_for_function(
+                """([row, title, text]) => !document.querySelector(row + '[data-grc-stale]')
+                     && [...document.querySelectorAll(row + ' ' + title)]
+                          .every(e => e.textContent.toLowerCase().includes(text.toLowerCase()))""",
+                arg=[self._ROW, self._ROW_TITLE, text],
+                timeout=10_000,
+            )
+        except Exception:
+            raise InfoletListError(f"The Infolets list did not show the results for '{text}'") from None
+        log.info("%d infolet(s) listed", page.locator(f"{self._ROW} {self._ROW_TITLE}").count())
 
     def row(self, name: str) -> InfoletRow | None:
         rows = self._page.locator(self._ROW).filter(

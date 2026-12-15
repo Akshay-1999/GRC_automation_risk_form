@@ -1,0 +1,19 @@
+You are fixing the Columns page of a MetricStream infolet.
+
+MetricStream refused to save the columns. Its message, exactly as shown:
+{{ERROR}}
+
+Current columns, as {"column name": "column label"} (JSON):
+{{COLUMNS}}
+
+Task: if the message is about one or more column labels, give new labels for those columns
+only, so that MetricStream accepts them.
+
+Rules:
+- Change only the labels the message is about. Never change other labels.
+- A new label uses only letters, digits and underscores, starts with a letter, and is not
+  already used by another column. Follow the style of the existing labels (UPPER_SNAKE_CASE).
+{{LABEL_STYLE}}
+- If the message is not about column labels, reply with {}.
+
+Reply with only a JSON object {"column name": "new label"}: no explanation, no Markdown.
