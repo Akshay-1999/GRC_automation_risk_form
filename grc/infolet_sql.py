@@ -6,7 +6,8 @@ Interface:
 
 ``add_columns`` asks the LLM for the updated SQL, then checks the answer before it is used:
 it must be a query, keep every bind variable of the original (MetricStream rejects an
-infolet whose parameters are not used), and mention every new mapping attribute.
+infolet whose parameters are not used), and select every new mapping attribute under the
+alias column_alias() gives it (Unique Name without INFOLET_ALIAS_STRIP_PREFIX).
 No browser code here, so this module is testable on its own.
 """
 
@@ -43,8 +44,24 @@ def bind_variables(sql: str) -> set[str]:
     return {name.upper() for name in _BIND.findall(_strip_literals(sql))}
 
 
-def build_prompt(template: str, sql: str, columns: list[FieldAttributes], hints: str = "") -> str:
-    new_columns = json.dumps([attr.to_dict() for attr in columns], indent=2)
+def column_alias(attr: FieldAttributes, strip_prefix: str = "") -> str:
+    """The output column name for a field: its Unique Name without ``strip_prefix``.
+
+    E.g. A_RISK_IMPACT -> RISK_IMPACT with strip_prefix "A_" (INFOLET_ALIAS_STRIP_PREFIX),
+    matching how the existing extension columns are named in the infolet.
+    """
+    name = attr.unique_name
+    if strip_prefix and name.upper().startswith(strip_prefix.upper()) and len(name) > len(strip_prefix):
+        name = name[len(strip_prefix):]
+    return name.upper()
+
+
+def build_prompt(
+    template: str, sql: str, columns: list[FieldAttributes], hints: str = "", alias_strip_prefix: str = ""
+) -> str:
+    new_columns = json.dumps(
+        [{**attr.to_dict(), "alias": column_alias(attr, alias_strip_prefix)} for attr in columns], indent=2
+    )
     hint_text = f"Additional guidance:\n{hints}" if hints else ""
     return (
         template.replace("{{HINTS}}", hint_text)
@@ -62,7 +79,9 @@ def extract_sql(reply: str) -> str:
     return text.strip().rstrip(";").strip()
 
 
-def check_sql(original: str, updated: str, columns: list[FieldAttributes]) -> None:
+def check_sql(
+    original: str, updated: str, columns: list[FieldAttributes], alias_strip_prefix: str = ""
+) -> None:
     if not re.match(r"^\s*(SELECT|WITH)\b", updated, re.IGNORECASE):
         raise SqlBuildError(f"LLM reply is not a SELECT query: {updated[:200]!r}")
     lost = bind_variables(original) - bind_variables(updated)
@@ -71,6 +90,17 @@ def check_sql(original: str, updated: str, columns: list[FieldAttributes]) -> No
     absent = [attr.mapping_attribute for attr in columns if not contains_column(updated, attr.mapping_attribute)]
     if absent:
         raise SqlBuildError(f"LLM reply does not use the new columns: {', '.join(absent)}")
+    wrong_alias = [
+        f"{attr.mapping_attribute} AS {column_alias(attr, alias_strip_prefix)}"
+        for attr in columns
+        if not re.search(
+            rf"(?<![\w$#]){re.escape(attr.mapping_attribute)}\s+AS\s+{re.escape(column_alias(attr, alias_strip_prefix))}(?![\w$#])",
+            updated,
+            re.IGNORECASE,
+        )
+    ]
+    if wrong_alias:
+        raise SqlBuildError(f"LLM reply does not use the expected aliases: {', '.join(wrong_alias)}")
 
 
 def add_columns(
@@ -80,9 +110,10 @@ def add_columns(
     columns: list[FieldAttributes],
     hints: str = "",
     evidence_dir: Path | None = None,
+    alias_strip_prefix: str = "",
 ) -> str:
     """Return ``sql`` with ``columns`` added. Writes prompt and reply to ``evidence_dir`` if given."""
-    prompt = build_prompt(prompt_template, sql, columns, hints)
+    prompt = build_prompt(prompt_template, sql, columns, hints, alias_strip_prefix)
     log.info(
         "Asking the LLM (%s) to add %s to the SQL",
         provider.name, ", ".join(f"{a.label} -> {a.mapping_attribute}" for a in columns),
@@ -92,7 +123,7 @@ def add_columns(
         (evidence_dir / "llm_prompt.txt").write_text(prompt, encoding="utf-8")
         (evidence_dir / "llm_reply.txt").write_text(reply, encoding="utf-8")
     updated = extract_sql(reply)
-    check_sql(sql, updated, columns)
+    check_sql(sql, updated, columns, alias_strip_prefix)
     log.info("LLM returned updated SQL (%d -> %d characters)", len(sql), len(updated))
     return updated
 

@@ -39,7 +39,8 @@ python main.py publish_form  # ...then validate, save and publish (changes the s
 python main.py update_infolet  # sign in, open the form, read the fields' mapping attributes,
                                # then add them to the infolet SQL and validate it
                                # (saved only with INFOLET_SAVE=true)
-python main.py publish_form update_infolet  # the whole chain
+python main.py activate_infolet  # ...then save the infolet's Columns and Activate it
+python main.py publish_form activate_infolet  # the whole chain
 ```
 
 Settings in `.env`:
@@ -60,6 +61,7 @@ Settings in `.env`:
 | `INFOLET_NAME` | Infolet to add the fields to (exact title in the Infolets list) | `MS GRX Risk Infolet` |
 | `INFOLET_FIELDS` | Form field labels to add as infolet columns, separated by `;` | the `FORM_FIELDS` labels |
 | `INFOLET_SQL_HINTS` | Extra guidance for the LLM, e.g. the table and join the columns come from | none |
+| `INFOLET_ALIAS_STRIP_PREFIX` | New column alias = the field's Unique Name without this prefix, e.g. `A.A_RISK_IMPACT_X13 AS RISK_IMPACT`; the LLM's SQL is rejected if it uses another alias. Empty keeps the Unique Name | `A_` |
 | `INFOLET_SAVE` | `false`: stop after Validate (preview). `true`: Save Changes, then reopen the infolet and check the columns were saved | `false` |
 | `LLM_PROVIDER` | Who writes the updated SQL: `anthropic`, `openai`, `gemini` or `cli` | required for `update_infolet` when a column is missing |
 | `LLM_MODEL` | Model name. `anthropic` defaults to `claude-opus-5-5`; `openai` and `gemini` need one | per provider |
@@ -109,8 +111,9 @@ grc/
     form_designer_page.py  FormDesignerPage: wait_until_open, has_field, field_attributes,
                         add_textbox, validate, save, publish_all
     infolets_list_page.py  InfoletsListPage.search(name) / .row(name) -> InfoletRow
-                        InfoletRow.is_active() / .deactivate() / .open() -> InfoletEditor
-    infolet_editor_page.py InfoletEditor: go_to_configuration, sql, set_sql, validate, discard
+                        InfoletRow.status() / .is_active() / .deactivate() / .activate() / .open()
+    infolet_editor_page.py InfoletEditor: go_to_configuration, go_to_columns, columns, sql, set_sql,
+                        validate, save, discard
     widgets.py          dropdowns, drag-and-drop, dialog helpers; app_dialog_message() reads
                         MetricStream's message pop-up word for word
   flows/                One file per step, each exposing run(ctx: StepContext)
@@ -121,7 +124,8 @@ grc/
     add_fields.py       Step 3: add FORM_FIELDS to FORM_SECTION (skips existing labels)
     publish_form.py     Step 4: Validate > Save > Publish (All, Deploy with CLOB)
     collect_field_attributes.py  Step 5a: read INFOLET_FIELDS' mapping attributes from the designer
-    update_infolet.py   Step 5b: deactivate if active, add missing columns to the SQL (LLM), Validate
+    update_infolet.py   Step 5b: deactivate if active, add missing columns to the SQL (LLM), Validate, Save
+    activate_infolet.py Step 5c: check the new columns on the Columns page, Save Changes, Activate
 artifacts/runs/         One folder per run (git-ignored)
 ```
 
@@ -155,7 +159,7 @@ Rules that keep it reusable:
 | 4 | `publish_form`: Validate, Save (auto derivation), Publish All with CLOB | Done: tested end to end |
 | 5a | `collect_field_attributes`: read each field's Unique Name and Mapping Attribute; saved to `field_attributes.json` | Done: tested |
 | 5b | `update_infolet`: deactivate `INFOLET_NAME` if active, add the missing columns to its SQL with the LLM, Validate (details below) | Done: tested; deactivate path untested (the infolet was already inactive) |
-| 5c | Infolet: Save Changes, Columns page, reactivate | Planned |
+| 5c | `activate_infolet`: Columns page (new columns listed), Save Changes, three-dot menu > Activate; passes on the green Active label | Done: read-only parts tested; Save and Activate not yet run by the automation |
 | 6 | Report: extend the OOTB report, link the custom infolet, add the columns, check the column data | Planned |
 
 ### Step 2 in detail (`open_form`)
@@ -211,7 +215,8 @@ Any message with words like error, failed or invalid fails the step with that me
 3. **SQL**: a field whose Mapping Attribute already appears in the SQL is skipped (so reruns add nothing
    twice). If any are missing, the prompt in `LLM_PROMPT_FILE` (existing SQL + the missing columns as JSON
    + `INFOLET_SQL_HINTS`) goes to `LLM_PROVIDER`. Its answer is used only if it is a SELECT, keeps every
-   bind variable (`:LOGIN_ID`, ...) of the original, and uses every new column; otherwise the step fails
+   bind variable (`:LOGIN_ID`, ...) of the original, and selects every new column under its alias
+   (`A.A_RISK_IMPACT_X13 AS RISK_IMPACT`, see `INFOLET_ALIAS_STRIP_PREFIX`); otherwise the step fails
    before anything is typed into MetricStream.
 4. **Validate**: passes on **Valid Infolet**. Otherwise the step fails with what MetricStream showed, word
    for word, e.g. `Invalid Infolet - The following paraments are not used in the Infolet query : ...`.
@@ -219,6 +224,14 @@ Any message with words like error, failed or invalid fails the step with that me
    dialog and recording its text in `infolet_save.txt`. Then the infolet is reopened and the step passes
    only if the saved SQL contains every new column (`infolet_sql_saved.sql`). With `INFOLET_SAVE=false`
    nothing is saved.
+
+6. **Activate** (`activate_infolet`, step 5c): stops if the SQL was only previewed (`INFOLET_SAVE=false`);
+   does nothing if the infolet is already Active. Otherwise opens the **Columns** page, checks every new
+   column is listed under its alias (`infolet_columns.json`), clicks **Save Changes** (messages in
+   `infolet_columns_save.txt`), then three-dot menu > **Activate**. Passes when the row shows the green
+   **Active** label; otherwise fails with MetricStream's dialog as shown. Column labels that MetricStream
+   reserves (e.g. `CREATED_BY`: *"Column label CREATED_BY is a reserved word"*) must be renamed once on the
+   Columns page, e.g. to `RISK_CREATED_BY`; the automation keeps existing labels.
 
 If the infolet is Active and a report depends on it, MetricStream refuses to deactivate it; the step
 fails with MetricStream's dependency list (e.g. `PERMIT / LICENSE REPORT - Input Infolet`).

@@ -11,7 +11,15 @@ too, so ``python main.py publish_form`` runs the whole chain.
 from dataclasses import dataclass
 from typing import Callable
 
-from grc.flows import add_fields, collect_field_attributes, login, open_form, publish_form, update_infolet
+from grc.flows import (
+    activate_infolet,
+    add_fields,
+    collect_field_attributes,
+    login,
+    open_form,
+    publish_form,
+    update_infolet,
+)
 from grc.flows.context import StepContext
 
 Flow = Callable[[StepContext], None]
@@ -32,6 +40,7 @@ FLOWS: dict[str, Step] = {
     # Infolet steps need only the open form, so they also run alone on fields already published.
     "collect_field_attributes": Step(collect_field_attributes.run, requires=("open_form",)),
     "update_infolet": Step(update_infolet.run, requires=("collect_field_attributes",)),
+    "activate_infolet": Step(activate_infolet.run, requires=("update_infolet",)),
 }
 
 

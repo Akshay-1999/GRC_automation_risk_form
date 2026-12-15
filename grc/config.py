@@ -63,6 +63,7 @@ class Settings:
     infolet_fields: tuple[str, ...] = ()  # labels of form fields to add as infolet columns
     infolet_sql_hints: str = ""           # extra guidance for the LLM, e.g. which table/join to use
     infolet_save: bool = False            # False: validate only (preview); True: Save Changes too
+    infolet_alias_strip_prefix: str = "A_"  # column alias = Unique Name without this prefix
     llm: LlmSettings = field(default_factory=LlmSettings)
     artifacts_dir: Path = PROJECT_ROOT / "artifacts"
 
@@ -102,6 +103,8 @@ def load_settings(env_file: Path | None = None) -> Settings:
         infolet_fields=_as_list("INFOLET_FIELDS") or tuple(spec.label for spec in form_fields),
         infolet_sql_hints=os.getenv("INFOLET_SQL_HINTS", "").strip(),
         infolet_save=_as_bool(os.getenv("INFOLET_SAVE", "false")),
+        # Set but empty means "keep the Unique Name as it is".
+        infolet_alias_strip_prefix=os.getenv("INFOLET_ALIAS_STRIP_PREFIX", "A_").strip(),
         llm=LlmSettings(
             provider=os.getenv("LLM_PROVIDER", "").strip().lower(),
             model=os.getenv("LLM_MODEL", "").strip(),

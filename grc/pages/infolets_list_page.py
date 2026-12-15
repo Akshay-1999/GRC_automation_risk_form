@@ -5,7 +5,9 @@ Interface:
     infolets.search("MS GRX Risk Infolet")
     row = infolets.row("MS GRX Risk Infolet")   # exact title match, or None
     row.is_active()                        # True if the row shows the green "Active" label
+    row.status()                           # "Active", "Inactive", or the info icon's tooltip
     row.deactivate()                       # three-dot menu > Deactivate (confirms if asked)
+    row.activate()                         # three-dot menu > Activate (confirms if asked)
     editor = row.open()                    # opens the Edit Infolet dialog
 """
 
@@ -13,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 
 from playwright.sync_api import Locator, Page, expect
 
@@ -73,7 +76,7 @@ class InfoletRow:
     _STATUS = "#infoletStatus"
     _ACTIVE = "#infoletStatus .label-success"
     _MENU_BUTTON = ".btn-group button.dropdown-toggle"
-    _DEACTIVATE = 'a[data-action="deactivateInfolet"]'
+    _MENU_ACTION = 'a[data-action="{action}"]'
     _TITLE = "a.asset-item-title"
 
     def __init__(self, page: Page, row: Locator, name: str) -> None:
@@ -82,10 +85,11 @@ class InfoletRow:
         self.name = name
 
     def status(self) -> str:
-        """The row's status as shown: "Active", or the inactive icon's tooltip."""
-        active = self._row.locator(self._ACTIVE)
-        if active.count():
-            return active.inner_text().strip()
+        """The row's status as shown: the green "Active" / red "Inactive" label, or the
+        tooltip of the info icon shown instead (e.g. "Add Columns to Activate")."""
+        label = self._row.locator(f"{self._STATUS} .label")
+        if label.count():
+            return label.first.inner_text().strip()
         icon = self._row.locator(f"{self._STATUS} [data-original-title]")
         return (icon.first.get_attribute("data-original-title") or "Inactive") if icon.count() else "Inactive"
 
@@ -93,30 +97,77 @@ class InfoletRow:
         return self._row.locator(self._ACTIVE).count() > 0
 
     def deactivate(self, timeout_ms: int = 15_000) -> None:
-        """Three-dot menu > Deactivate, answering any dialog MetricStream shows.
+        """Three-dot menu > Deactivate. If it stays Active, raises InfoletStateError with
+        MetricStream's dialog as shown, e.g. the reports that depend on the infolet."""
+        self._change_status("deactivateInfolet", "deactivate", want_active=False, timeout_ms=timeout_ms)
 
-        Success is judged by the outcome (the Active label is gone), not by the dialog's
-        wording. If the infolet stays Active, raises InfoletStateError with the dialog's
-        text as shown, e.g. the reports that depend on the infolet.
+    def activate(self, timeout_ms: int = 30_000) -> None:
+        """Three-dot menu > Activate. Passes when the green Active label shows; otherwise
+        raises InfoletStateError with MetricStream's dialog as shown."""
+        self._change_status("activateInfolet", "activate", want_active=True, timeout_ms=timeout_ms)
+
+    def _change_status(self, action: str, verb: str, want_active: bool, timeout_ms: int) -> None:
+        """Run a three-dot menu action and answer any dialog MetricStream shows.
+
+        Success is judged by the outcome (the Active label appears / goes), not by the
+        dialog's wording, so unknown messages need no code change: they are reported.
         """
         page = self._page
-        log.info("Deactivating infolet '%s'", self.name)
-        self._row.locator(self._MENU_BUTTON).click()
-        self._row.locator(self._DEACTIVATE).click()
+        log.info("%s infolet '%s'", verb.capitalize(), self.name)
+        menu_item = self._row.locator(self._MENU_ACTION.format(action=action))
+        menu_button = self._row.locator(self._MENU_BUTTON)
+        if menu_button.is_disabled():
+            # e.g. an infolet with no columns: its menu is disabled ("Add Columns to Activate")
+            raise InfoletStateError(f"'{self.name}' cannot be {verb}d now: {self.status()}")
+        menu_button.click()
+        if menu_item.count() == 0:
+            page.keyboard.press("Escape")
+            raise InfoletStateError(
+                f"'{self.name}' has no {verb.capitalize()} option (status: {self.status()})"
+            )
+        menu_item.click()
 
         shown = ""
         dialog = newest_dialog(page, timeout_ms=5_000)
         if dialog is not None:
             shown = dialog_text(dialog)
-            log.info("Deactivate dialog: %s", shown)
+            log.info("%s dialog: %s", verb.capitalize(), shown)
             click_modal_button(dialog, _CONFIRM)
             dialog.wait_for(state="hidden")
-        try:
-            expect(self._row.locator(self._ACTIVE)).to_have_count(0, timeout=timeout_ms)
-        except AssertionError as exc:
-            reason = shown or "no message shown"
-            raise InfoletStateError(f"MetricStream did not deactivate '{self.name}': {reason}") from exc
-        log.info("Infolet '%s' deactivated (status: %s)", self.name, self.status())
+        if self._wait_for_status(want_active, timeout_ms):
+            log.info("Infolet '%s' %sd (status: %s)", self.name, verb, self.status())
+            return
+        reason = shown or "no message shown"
+        raise InfoletStateError(
+            f"MetricStream did not {verb} '{self.name}' (status after reloading the list: "
+            f"{self.status()}): {reason}"
+        )
+
+    def _wait_for_status(self, want_active: bool, timeout_ms: int, refresh_every_ms: int = 5_000) -> bool:
+        """True once the infolet's status is ``want_active``.
+
+        The list does not always redraw a row after a menu action (the change is saved but
+        the old label stays), so the list is reloaded and searched again between checks.
+        """
+        page = self._page
+        deadline = time.monotonic() + timeout_ms / 1000
+        while True:
+            try:
+                expect(self._row.locator(self._ACTIVE)).to_have_count(
+                    1 if want_active else 0, timeout=refresh_every_ms
+                )
+                return True
+            except AssertionError:
+                if time.monotonic() >= deadline:
+                    return False
+            log.info("Status still shows '%s'; reloading the list to read it again", self.status())
+            page.reload()
+            infolets = InfoletsListPage(page)
+            infolets.search(self.name)
+            fresh = infolets.row(self.name)
+            if fresh is None:
+                raise InfoletStateError(f"'{self.name}' is no longer in the Infolets list")
+            self._row = fresh._row
 
     def open(self) -> InfoletEditor:
         log.info("Opening infolet '%s'", self.name)

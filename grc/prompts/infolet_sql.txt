@@ -9,8 +9,9 @@ Rules:
 - Each new column's "mapping_attribute" is the database column that holds the field's data.
   It lives in the form's extension table. If the query already reads other columns from that
   table (through a join), reuse that join and its alias; do not add a second join to it.
-- Name each new output column with the field's "unique_name" as its alias, unless a column
-  with that alias already exists.
+- Give each new column exactly the "alias" listed for it below
+  (e.g. A.A_RISK_IMPACT_X13 AS RISK_IMPACT), and use that same name where the outer SELECT
+  passes it through. Follow the style of the columns already selected from the same table.
 - If the query has an inner query and an outer SELECT, add the column to both levels, the
   same way the existing columns are passed through.
 - Do not add a column that the query already returns.

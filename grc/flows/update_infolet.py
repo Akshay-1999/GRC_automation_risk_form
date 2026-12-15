@@ -28,6 +28,10 @@ from grc.pages.settings_menu import open_configuration
 
 log = logging.getLogger(__name__)
 
+# ctx.state key: True when the infolet's saved SQL already has every field (nothing to add, or
+# added and saved); False when the updated SQL was only validated (INFOLET_SAVE=false).
+SQL_UP_TO_DATE = "infolet_sql_up_to_date"
+
 
 class InfoletNotFoundError(Exception):
     """INFOLET_NAME is not in the Infolets list."""
@@ -47,14 +51,14 @@ def run(ctx: StepContext) -> None:
     if not attributes:
         raise RuntimeError("No field attributes: the collect_field_attributes step must run first")
 
-    row = _find_infolet(ctx)
+    row = find_infolet(ctx)
     log.info("Infolet '%s' status: %s", row.name, row.status())
     if row.is_active():
         row.deactivate()
     else:
         log.info("Infolet is not active: no need to deactivate")
 
-    editor = _open_configuration(row)
+    editor = open_infolet_configuration(row)
     original = editor.sql()
     (ctx.run_dir / "infolet_sql_original.sql").write_text(original, encoding="utf-8")
 
@@ -68,6 +72,7 @@ def run(ctx: StepContext) -> None:
         updated = infolet_sql.add_columns(
             get_provider(settings.llm), template, original, missing,
             hints=settings.infolet_sql_hints, evidence_dir=ctx.run_dir,
+            alias_strip_prefix=settings.infolet_alias_strip_prefix,
         )
         (ctx.run_dir / "infolet_sql_updated.sql").write_text(updated, encoding="utf-8")
         editor.set_sql(updated)
@@ -83,10 +88,12 @@ def run(ctx: StepContext) -> None:
     log.info("Infolet SQL is valid: %s", result.message)
 
     if not missing:
+        ctx.state[SQL_UP_TO_DATE] = True
         editor.discard()
         log.info("Nothing to save: the SQL already has every field")
         return
     if not settings.infolet_save:
+        ctx.state[SQL_UP_TO_DATE] = False
         log.info("Not saved (INFOLET_SAVE=false): set INFOLET_SAVE=true to save the updated SQL")
         return
 
@@ -95,9 +102,10 @@ def run(ctx: StepContext) -> None:
     if editor.is_open():
         editor.discard()
     _verify_saved(ctx, missing, messages)
+    ctx.state[SQL_UP_TO_DATE] = True
 
 
-def _find_infolet(ctx: StepContext) -> InfoletRow:
+def find_infolet(ctx: StepContext) -> InfoletRow:
     name = ctx.settings.infolet_name
     open_configuration(ctx.page, "Infolets")
     infolets = InfoletsListPage(ctx.page)
@@ -108,7 +116,7 @@ def _find_infolet(ctx: StepContext) -> InfoletRow:
     return row
 
 
-def _open_configuration(row: InfoletRow) -> InfoletEditor:
+def open_infolet_configuration(row: InfoletRow) -> InfoletEditor:
     editor = row.open()
     editor.go_to_configuration()
     return editor
@@ -117,7 +125,7 @@ def _open_configuration(row: InfoletRow) -> InfoletEditor:
 def _verify_saved(ctx: StepContext, added: list[FieldAttributes], messages: list[str]) -> None:
     """Reopen the infolet and check the saved SQL has every column that was added."""
     log.info("Reopening the infolet to check the saved SQL")
-    editor = _open_configuration(_find_infolet(ctx))
+    editor = open_infolet_configuration(find_infolet(ctx))
     saved = editor.sql()
     editor.discard()
     (ctx.run_dir / "infolet_sql_saved.sql").write_text(saved, encoding="utf-8")

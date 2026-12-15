@@ -4,6 +4,8 @@ Interface:
     editor = InfoletEditor(page)
     editor.wait_until_open("MS GRX Risk Infolet")
     editor.go_to_configuration()      # Next, from Basic Information to the SQL expression
+    editor.go_to_columns()            # Next again, to the Columns page
+    editor.columns()                  # {column name: column label}
     sql = editor.sql()
     editor.set_sql(new_sql)
     result = editor.validate()        # ValidationResult(valid, message as shown on screen)
@@ -48,6 +50,7 @@ class InfoletEditor:
     _RESULT = "#validExp"
     _CANCEL = "#cancel:visible"
     _SAVE = "#saveInfolet:visible"
+    _COLUMN_ROWS = ".modal:visible table.backgrid tbody tr:has(td)"
 
     def __init__(self, page: Page) -> None:
         self._page = page
@@ -81,6 +84,32 @@ class InfoletEditor:
                 self._raise_if_app_dialog("Next")
         if not sql.is_visible():
             raise InfoletEditorError("SQL expression not found after clicking Next")
+
+    def go_to_columns(self, timeout_ms: int = 30_000) -> None:
+        """From the Configuration page, Next to the Columns page (the column grid)."""
+        self.go_to_configuration()
+        page = self._page
+        page.locator(self._NEXT).click()
+        grid = page.locator(self._COLUMN_ROWS).first
+        try:
+            grid.wait_for(state="visible", timeout=timeout_ms)
+        except Exception:
+            self._raise_if_app_dialog("Next to Columns")
+            raise InfoletEditorError("The Columns page did not show its column list") from None
+        log.info("On the Columns page (%d columns)", page.locator(self._COLUMN_ROWS).count())
+
+    def columns(self) -> dict[str, str]:
+        """The Columns page as {column name: column label}, in sequence order."""
+        rows = self._page.locator(self._COLUMN_ROWS)
+        names = rows.evaluate_all(
+            """trs => trs.map(tr => {
+                 const fixed = tr.querySelectorAll('td.textbox-noneditable');  // sequence, column
+                 const label = tr.querySelector('td.textbox.editable');
+                 return [fixed.length > 1 ? fixed[1].textContent.trim() : '',
+                         label ? label.textContent.trim() : ''];
+               })"""
+        )
+        return {name: label for name, label in names if name}
 
     def sql(self) -> str:
         return self._page.locator(self._SQL).input_value()
