@@ -1,5 +1,6 @@
 """Entry point: run one or more automation steps.
 
+    python main.py full           # the whole flow: form > infolet > report > view report
     python main.py                # sign in only
     python main.py login          # same
     python main.py --list         # show available steps
@@ -12,7 +13,7 @@ import logging
 import sys
 
 from grc.config import ConfigError, load_settings
-from grc.flows import FLOWS
+from grc.flows import FLOWS, GROUPS
 from grc.reporting import IstFormatter
 from grc.runner import UnknownFlowError, run_flows
 
@@ -24,6 +25,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.list:
+        for name, steps in GROUPS.items():
+            print(f"{name}  (= {' + '.join(steps)} and their prerequisites)")
         print("\n".join(FLOWS))
         return 0
 

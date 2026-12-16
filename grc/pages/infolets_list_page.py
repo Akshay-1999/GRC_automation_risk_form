@@ -2,13 +2,17 @@
 
 Interface:
     infolets = InfoletsListPage(page)      # page must already be on the Infolets list
-    infolets.search("MS GRX Risk Infolet")
-    row = infolets.row("MS GRX Risk Infolet")   # exact title match, or None
+    infolets.search("MS GRX Risk Infolet", package="GRX")   # package optional
+    row = infolets.row("MS GRX Risk Infolet", "GRX")   # exact title (and package) match, or None
     row.is_active()                        # True if the row shows the green "Active" label
     row.status()                           # "Active", "Inactive", or the info icon's tooltip
     row.deactivate()                       # three-dot menu > Deactivate (confirms if asked)
     row.activate()                         # three-dot menu > Activate (confirms if asked)
     editor = row.open()                    # opens the Edit Infolet dialog
+    row.copy(title, name, package)         # three-dot menu > Copy (Duplicate Infolet dialog)
+
+Search matches the SQL and description too, not only titles, and the list shows 20 rows
+at a time: row() scrolls to load more pages until the infolet shows or the list ends.
 """
 
 from __future__ import annotations
@@ -19,8 +23,9 @@ import time
 
 from playwright.sync_api import Locator, Page, expect
 
+from grc.pages.duplicate_dialog import DuplicateDialog, DuplicateError
 from grc.pages.infolet_editor_page import InfoletEditor
-from grc.pages.widgets import click_modal_button, dialog_text, exact_text, newest_dialog
+from grc.pages.widgets import click_modal_button, dialog_text, exact_text, newest_dialog, pick_select2_option
 
 log = logging.getLogger(__name__)
 
@@ -32,6 +37,10 @@ class InfoletStateError(Exception):
 class InfoletListError(Exception):
     """The Infolets list did not show the search results."""
 
+
+class InfoletCopyError(Exception):
+    """MetricStream did not copy the infolet."""
+
 # Buttons that confirm a MetricStream dialog.
 _CONFIRM = re.compile(r"^\s*(ok|yes|deactivate|confirm|continue)\s*$", re.IGNORECASE)
 
@@ -39,6 +48,8 @@ _CONFIRM = re.compile(r"^\s*(ok|yes|deactivate|confirm|continue)\s*$", re.IGNORE
 class InfoletsListPage:
     _URL = "**/ui/admin/infolets**"
     _SEARCH = "#infolets_search_text"
+    _PACKAGE = "#s2id_package_package_name"  # the filter panel's Package picker
+    _APPLY = 'button[data-action="apply"]'
     _ROW = ".asset-body"
     _ROW_TITLE = "a.asset-item-title"
 
@@ -47,49 +58,110 @@ class InfoletsListPage:
         page.wait_for_url(self._URL)
         page.locator(self._SEARCH).wait_for(state="visible")
 
-    def search(self, text: str, timeout_ms: int = 30_000) -> None:
-        """Filter the list by ``text``; returns once the server's results are on screen.
+    def search(self, text: str, package: str | None = None, timeout_ms: int = 30_000) -> None:
+        """Filter the list by ``text`` and, if given, exactly one package; returns once the
+        server's results are on screen.
 
         The rows already showing are marked first and only rows drawn after the server's
         reply are accepted: the old list can contain the same infolet with an out-of-date
         status (e.g. right after its columns were saved), so matching titles is not enough.
         """
         page = self._page
-        log.info("Searching infolets for '%s'", text)
+        log.info("Searching infolets for '%s'%s", text, f" in package {package}" if package else "")
+        picker = page.locator(self._PACKAGE)
+        self._close_pickers()
+        chosen = [c.strip().lower() for c in picker.locator(".select2-search-choice").all_inner_texts()]
+        if chosen and chosen != [(package or "").lower()]:
+            # Packages chosen earlier stay in the filter: Reset Filters clears them.
+            with page.expect_response(lambda r: r.request.method == "GET" and "/infolets?" in r.url, timeout=timeout_ms):
+                page.get_by_text("Reset Filters", exact=True).click()
+            expect(picker.locator(".select2-search-choice")).to_have_count(0, timeout=timeout_ms)
+            page.wait_for_load_state("networkidle", timeout=timeout_ms)
+            chosen = []
         page.evaluate(
             "sel => document.querySelectorAll(sel).forEach(e => e.setAttribute('data-grc-stale', '1'))",
             self._ROW,
         )
         box = page.locator(self._SEARCH)
         box.fill(text)
+        picked = bool(package and not chosen)
+        if picked:
+            pick_select2_option(page, picker.locator("input.select2-input"), package)
+            self._close_pickers()  # the open list would cover Apply Filters
         with page.expect_response(
             lambda r: r.request.method == "GET" and "search_text=" in r.url, timeout=timeout_ms
         ):
-            box.press("Enter")  # the list filters on Enter; Apply Filters ignores the search box
+            # Apply Filters sends the text and the package, but only when the filters changed;
+            # Enter searches with the filters already applied.
+            if picked:
+                page.locator(self._APPLY).click()
+            else:
+                box.press("Enter")
         try:
-            # Old rows gone, and every new row matches (true for an empty list too).
             page.wait_for_function(
-                """([row, title, text]) => !document.querySelector(row + '[data-grc-stale]')
-                     && [...document.querySelectorAll(row + ' ' + title)]
-                          .every(e => e.textContent.toLowerCase().includes(text.toLowerCase()))""",
-                arg=[self._ROW, self._ROW_TITLE, text],
-                timeout=10_000,
+                "row => !document.querySelector(row + '[data-grc-stale]')", arg=self._ROW, timeout=10_000
             )
+            page.wait_for_load_state("networkidle", timeout=timeout_ms)
         except Exception:
             raise InfoletListError(f"The Infolets list did not show the results for '{text}'") from None
         log.info("%d infolet(s) listed", page.locator(f"{self._ROW} {self._ROW_TITLE}").count())
 
-    def row(self, name: str) -> InfoletRow | None:
-        rows = self._page.locator(self._ROW).filter(
-            has=self._page.locator(self._ROW_TITLE, has_text=exact_text(name))
-        )
+    def _close_pickers(self) -> None:
+        """Close an open dropdown list: its invisible overlay would take the next click."""
+        mask = self._page.locator("#select2-drop-mask")
+        if mask.count() and mask.is_visible():
+            self._page.keyboard.press("Escape")
+            mask.wait_for(state="hidden", timeout=5_000)
+
+    def row(self, name: str, package: str | None = None) -> InfoletRow | None:
+        """The infolet titled ``name`` (in ``package``, if given), loading more pages if needed."""
+        while True:
+            rows = self._page.locator(self._ROW).filter(
+                has=self._page.locator(self._ROW_TITLE, has_text=exact_text(name))
+            )
+            found = [
+                r for r in rows.all() if not package or _package_of(r).lower() == package.lower()
+            ]
+            if found:
+                if len(found) > 1:
+                    log.warning("%d infolets named '%s'; using the first", len(found), name)
+                return InfoletRow(self._page, found[0], name, _package_of(found[0]))
+            if not self._load_more():
+                where = f" in package {package}" if package else ""
+                log.info("No infolet named '%s'%s in the results", name, where)
+                return None
+
+    def _load_more(self, timeout_ms: int = 5_000) -> bool:
+        """Scroll to the end of the list; True if the server sent more rows."""
+        page = self._page
+        rows = page.locator(self._ROW)
         count = rows.count()
         if count == 0:
-            log.info("No infolet named '%s' in the results", name)
-            return None
-        if count > 1:
-            log.warning("%d infolets named '%s'; using the first", count, name)
-        return InfoletRow(self._page, rows.first, name)
+            return False
+        try:
+            with page.expect_response(
+                lambda r: r.request.method == "GET" and "/infolets?" in r.url and "offset=" in r.url
+                and "offset=0&" not in r.url,
+                timeout=timeout_ms,
+            ):
+                rows.last.scroll_into_view_if_needed()
+                page.mouse.wheel(0, 5000)
+            page.wait_for_function(
+                "([sel, n]) => document.querySelectorAll(sel).length > n", arg=[self._ROW, count], timeout=timeout_ms
+            )
+        except Exception:
+            return False  # no more pages
+        log.info("Loaded more infolets: %d listed", rows.count())
+        return True
+
+
+def _package_of(row: Locator) -> str:
+    """The row's Module (package) as listed, e.g. "GRC"."""
+    return row.evaluate(
+        """r => { const g = [...r.querySelectorAll('.control-group')]
+                    .find(c => c.querySelector('.attr-value')?.textContent.trim() === 'Module');
+                  return (g?.querySelector('.attr-label')?.textContent || '').trim(); }"""
+    )
 
 
 class InfoletRow:
@@ -99,10 +171,11 @@ class InfoletRow:
     _MENU_ACTION = 'a[data-action="{action}"]'
     _TITLE = "a.asset-item-title"
 
-    def __init__(self, page: Page, row: Locator, name: str) -> None:
+    def __init__(self, page: Page, row: Locator, name: str, package: str = "") -> None:
         self._page = page
         self._row = row
         self.name = name
+        self.package = package
 
     def status(self) -> str:
         """The row's status as shown: the green "Active" / red "Inactive" label, or the
@@ -183,8 +256,8 @@ class InfoletRow:
             log.info("Status still shows '%s'; reloading the list to read it again", self.status())
             page.reload()
             infolets = InfoletsListPage(page)
-            infolets.search(self.name)
-            fresh = infolets.row(self.name)
+            infolets.search(self.name, self.package or None)
+            fresh = infolets.row(self.name, self.package or None)
             if fresh is None:
                 raise InfoletStateError(f"'{self.name}' is no longer in the Infolets list")
             self._row = fresh._row
@@ -196,3 +269,18 @@ class InfoletRow:
         editor.wait_until_open(self.name)
         return editor
 
+    def copy(self, title: str, name: str, package: str, timeout_ms: int = 60_000) -> list[str]:
+        """Three-dot menu > Copy: fill Title, Name and Package in the Duplicate Infolet dialog
+        and click Duplicate (choosing the package also sets its Infolet Group). Returns the messages MetricStream showed;
+        whether the copy exists is for the caller to check (search for it)."""
+        log.info("Copying infolet '%s' (%s) as '%s' (%s) in package %s", self.name, self.package, title, name, package)
+        self._row.locator(self._MENU_BUTTON).click()
+        self._row.locator(self._MENU_ACTION.format(action="duplicateInfolet")).click()
+        dialog = DuplicateDialog.wait_for(self._page, "Duplicate Infolet")
+        try:
+            dialog.fill(title, name)
+            dialog.set_package(package)
+            log.info("Infolet Group: %s", ", ".join(dialog.groups()) or "none")
+            return dialog.submit(timeout_ms)
+        except DuplicateError as exc:
+            raise InfoletCopyError(str(exc)) from None

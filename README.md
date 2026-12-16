@@ -30,6 +30,7 @@ Activate the virtual environment first (`.venv\Scripts\activate`), or call
 `.venv\Scripts\python` directly.
 
 ```powershell
+python main.py full       # the whole flow: form > infolet > report > view report
 python main.py            # sign in only
 python main.py --list     # list available steps
 python main.py login         # run named steps; each step's prerequisites run first
@@ -40,7 +41,9 @@ python main.py update_infolet  # sign in, open the form, read the fields' mappin
                                # then add them to the infolet SQL and validate it
                                # (saved only with INFOLET_SAVE=true)
 python main.py activate_infolet  # ...then save the infolet's Columns and Activate it
-python main.py publish_form activate_infolet  # the whole chain
+python main.py create_report # sign in, extend (or reuse) the report, publish it, then view it
+python main.py view_report   # only view the report: play button, scroll left end to right end
+python main.py publish_form activate_infolet create_report  # same as `full`
 ```
 
 Settings in `.env`:
@@ -65,6 +68,9 @@ Settings in `.env`:
 | `RECORD_VIDEO` | Record the browser session to `recording.webm` in the run folder | `false` |
 | `RECORD_TRACE` | Write a Playwright trace (`trace.zip`: each action with screenshots, page snapshot and network) to the run folder; open with `playwright show-trace <path>`. Starts after sign-in, so the password is not in it | `false` |
 | `INFOLET_NAME` | Infolet to add the fields to (exact title in the Infolets list) | `MS GRX Risk Infolet` |
+| `INFOLET_PACKAGE` | Package of that infolet | `FORM_PACKAGE` |
+| `INFOLET_SOURCE_NAME`, `INFOLET_SOURCE_PACKAGE` | When `INFOLET_NAME` is not in `INFOLET_PACKAGE` yet, this infolet is copied (three-dot menu > Copy) with Title `INFOLET_NAME`, Name `INFOLET_SYSTEM_NAME` and Package `INFOLET_PACKAGE`. Needs `INFOLET_SAVE=true` | `MS GRC Risk Infolet`, `GRC` |
+| `INFOLET_SYSTEM_NAME` | Name field of the copy | `INFOLET_NAME` |
 | `INFOLET_FIELDS` | Form field labels to add as infolet columns, separated by `;` | the `FORM_FIELDS` labels |
 | `INFOLET_SQL_HINTS` | Extra guidance for the LLM, e.g. the table and join the columns come from | none |
 | `INFOLET_ALIAS_STRIP_PREFIX` | New column alias = the field's Unique Name without this prefix, e.g. `A.A_RISK_IMPACT_X13 AS RISK_IMPACT`; the LLM's SQL is rejected if it uses another alias. Empty keeps the Unique Name | `A_` |
@@ -165,13 +171,14 @@ Rules that keep it reusable:
 | # | Step | Status |
 |---|---|---|
 | 1 | `login`: sign in with username and password, wait for the home page, pause `POST_LOGIN_WAIT_SECONDS` | Done |
-| 2 | `open_form`: open the extended form, extending it first if needed (details below) | Done: open path tested; configure path untested |
+| 2 | `open_form`: open the extended form, extending it first if needed (details below) | Done: open path tested; configure path tested up to the server call (writes blocked) |
 | 3 | `add_fields`: add Risk Owner (Normal Text) and Risk Score (Number, size 10) to Additional Details | Done: tested (no save) |
 | 4 | `publish_form`: Validate, Save (auto derivation), Publish All with CLOB | Done: tested end to end |
 | 5a | `collect_field_attributes`: read each field's Unique Name and Mapping Attribute; saved to `field_attributes.json` | Done: tested |
 | 5b | `update_infolet`: deactivate `INFOLET_NAME` if active, add the missing columns to its SQL with the LLM, Validate (details below) | Done: tested; deactivate path untested (the infolet was already inactive) |
 | 5c | `activate_infolet`: Columns page (new columns listed), Save Changes, three-dot menu > Activate; passes on the green Active label | Done: read-only parts tested; Save and Activate not yet run by the automation |
-| 6 | Report: extend the OOTB report, link the custom infolet, add the columns, check the column data | Planned |
+| 6 | `create_report`: extend (or reuse) the report, link the custom infolet, add the columns, publish, then view it (step 7) | Done: tested end to end |
+| 7 | View the report, at the end of `create_report` (or alone with `view_report`): play button, scroll the grid from the left end to the right end with screenshots. Ends the flow; changes nothing | Done: tested |
 
 ### Step 2 in detail (`open_form`)
 
@@ -186,8 +193,11 @@ Rules that keep it reusable:
      `FORM_PACKAGE`.
 4. Pass check: the Form Designer opens showing title `FORM_NAME` and package `FORM_PACKAGE`.
 
-The configure path has not run yet, because Risk was already extended into GRX on the test
-server. The open path is tested.
+The open path is tested. The configure path has not configured Risk for real, because Risk was
+already extended into GRX on the test server (once a form is extended, its original row no longer
+shows the Configure button). It was run with server writes blocked on a form not extended yet
+(Risk Treatment, RSK): the dialog opened, GRX was picked, and Configure sent
+`form/derive` with `module: GRX` and `pushform-name: MS_GRX_RISK_TREATMENT`.
 
 ### Step 3 in detail (`add_fields`)
 
@@ -220,7 +230,12 @@ Any message with words like error, failed or invalid fails the step with that me
    Field Label, Unique Name, Size and **Mapping Attribute** (the database column, e.g.
    `A_RISK_OWNER_X11`). A field with no Mapping Attribute has not been saved yet: run `publish_form` first.
    This happens before the infolet is opened, so the infolet editor is never left half-way.
-2. **Infolet** (5b): Settings > Configuration > Infolets, search `INFOLET_NAME` (the list filters on Enter).
+2. **Infolet** (5b): Settings > Configuration > Infolets, search `INFOLET_NAME` with Package `INFOLET_PACKAGE`
+   (the search also matches SQL and descriptions, so the list is scrolled until the exact title shows).
+   If it is not there (not extended yet), `INFOLET_SOURCE_NAME` in `INFOLET_SOURCE_PACKAGE` is copied:
+   three-dot menu > **Copy**, Title `INFOLET_NAME`, Name `INFOLET_SYSTEM_NAME`, Package `INFOLET_PACKAGE`
+   (+ > Select Package; MetricStream then sets that package's Infolet Group), **Duplicate**; the copy must then be in
+   the list. If it is there, it is used as it is.
    If the row shows **Active**, three-dot menu > **Deactivate**; otherwise carry on. Open it, **Next** to
    the Configuration page.
 3. **SQL**: a field whose Mapping Attribute already appears in the SQL is skipped (so reruns add nothing
@@ -263,6 +278,11 @@ Any message with words like error, failed or invalid fails the step with that me
      (`>>`) and applied. After new fields, only they are added.
    - Publish (only if something changed). Passes when the reopened report uses `REPORT_INFOLET` and
      Add Columns has nothing left to add. Evidence: `report_columns_added.json`, `report_publish.txt`.
+
+8. **View** (step 7, the last; run at the end of `create_report`, or alone with `view_report`): search `REPORT_NAME` in `REPORT_PACKAGE`, click the
+   **play** button on the right of the row; the report opens and its data must load. Hide Filters, then
+   scroll the grid from the left end to the right end, one screen at a time, with a screenshot of each
+   screen (`report_view_<n>.png`). Then the flow ends. Changes nothing.
 
 If the infolet is Active and a report depends on it, MetricStream refuses to deactivate it and lists
 the dependencies (e.g. `PERMIT / LICENSE REPORT - Input Infolet`). With `INFOLET_DEACTIVATE_REFUSED=continue`

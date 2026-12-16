@@ -1,6 +1,11 @@
 """Step 5b: add the new fields to the infolet's SQL expression, validate it, and save it.
 
-1. Settings > Configuration > Infolets, search INFOLET_NAME.
+1. Settings > Configuration > Infolets, search INFOLET_NAME in INFOLET_PACKAGE. If it exists,
+   it is reused. Otherwise (the infolet is not extended yet) INFOLET_SOURCE_NAME in
+   INFOLET_SOURCE_PACKAGE is copied: three-dot menu > Copy, Title INFOLET_NAME, Name
+   INFOLET_SYSTEM_NAME, Package INFOLET_PACKAGE (MetricStream then sets the package's Infolet
+   Group itself), Duplicate. The copy must then be found in the list. With INFOLET_SAVE=false nothing is
+   copied (preview mode saves nothing): the step stops and says so.
 2. If it is Active, deactivate it (three-dot menu > Deactivate). If MetricStream refuses (e.g.
    a report uses the infolet), INFOLET_DEACTIVATE_REFUSED=continue (default) logs its reason
    and updates the SQL with the infolet active; "stop" fails the step.
@@ -41,7 +46,7 @@ SQL_CHANGED = "infolet_sql_changed"
 
 
 class InfoletNotFoundError(Exception):
-    """INFOLET_NAME is not in the Infolets list."""
+    """An infolet that should exist is not in the Infolets list."""
 
 
 class InfoletValidationError(Exception):
@@ -58,7 +63,7 @@ def run(ctx: StepContext) -> None:
     if not attributes:
         raise RuntimeError("No field attributes: the collect_field_attributes step must run first")
 
-    row = find_infolet(ctx)
+    row = find_or_copy_infolet(ctx)
     log.info("Infolet '%s' status: %s", row.name, row.status())
     if row.is_active():
         try:
@@ -148,15 +153,51 @@ def _validate_and_fix(
     raise InfoletValidationError(f"MetricStream rejected the SQL expression: {result.message}")
 
 
-def find_infolet(ctx: StepContext) -> InfoletRow:
-    name = ctx.settings.infolet_name
+def find_infolet(ctx: StepContext, name: str | None = None, package: str | None = None) -> InfoletRow:
+    """The infolet ``name`` in ``package`` (default: INFOLET_NAME in INFOLET_PACKAGE)."""
+    row = _search(ctx, name or ctx.settings.infolet_name, package or ctx.settings.infolet_package)
+    if row is None:
+        raise InfoletNotFoundError(
+            f"No infolet named '{name or ctx.settings.infolet_name}' in package {package or ctx.settings.infolet_package}"
+        )
+    return row
+
+
+def find_or_copy_infolet(ctx: StepContext) -> InfoletRow:
+    """The extended infolet: reused if it exists, otherwise copied from the source infolet."""
+    settings = ctx.settings
+    name, package = settings.infolet_name, settings.infolet_package
+    row = _search(ctx, name, package)
+    if row is not None:
+        log.info("Infolet '%s' already exists in package %s: using it", name, package)
+        return row
+    source_name, source_package = settings.infolet_source_name, settings.infolet_source_package
+    if not settings.infolet_save:
+        raise InfoletNotFoundError(
+            f"No infolet named '{name}' in package {package}. It would be copied from '{source_name}' "
+            f"({source_package}), but INFOLET_SAVE=false saves nothing: set INFOLET_SAVE=true to create it"
+        )
+    log.info("Infolet '%s' is not in package %s: copying '%s' (%s)", name, package, source_name, source_package)
+    source = _search(ctx, source_name, source_package)
+    if source is None:
+        raise InfoletNotFoundError(f"Infolet to copy not found: '{source_name}' in package {source_package}")
+    messages = source.copy(name, settings.infolet_system_name, package)
+    (ctx.run_dir / "infolet_copy.txt").write_text("\n".join(messages) + "\n", encoding="utf-8")
+    row = _search(ctx, name, package)
+    if row is None:
+        raise InfoletNotFoundError(
+            f"Copy did not create '{name}' in package {package}. "
+            f"MetricStream showed: {' | '.join(messages) or 'no message'}"
+        )
+    log.info("Created infolet '%s' in package %s (status: %s)", name, package, row.status())
+    return row
+
+
+def _search(ctx: StepContext, name: str, package: str) -> InfoletRow | None:
     open_configuration(ctx.page, "Infolets")
     infolets = InfoletsListPage(ctx.page)
-    infolets.search(name)
-    row = infolets.row(name)
-    if row is None:
-        raise InfoletNotFoundError(f"No infolet named '{name}'")
-    return row
+    infolets.search(name, package=package)
+    return infolets.row(name, package)
 
 
 def open_infolet_configuration(row: InfoletRow) -> InfoletEditor:

@@ -12,8 +12,10 @@
 4. Publish, when something changed; otherwise leave without publishing.
 5. Check the outcome by reopening the report: Data Source is REPORT_INFOLET and Add Columns
    has nothing left to add. Fails with what MetricStream showed otherwise.
+6. View the report: play button, then scroll from the left end to the right end (view_report).
+   This ends the flow.
 
-Evidence in the run folder: report_columns_added.json, report_publish.txt.
+Evidence in the run folder: report_columns_added.json, report_publish.txt, report_view_<n>.png.
 """
 
 import json
@@ -35,6 +37,13 @@ class ReportPublishError(Exception):
 
 
 def run(ctx: StepContext) -> None:
+    from grc.flows import view_report  # imported here: view_report uses find_report from this module
+
+    _create_or_update(ctx)
+    view_report.run(ctx)
+
+
+def _create_or_update(ctx: StepContext) -> None:
     settings = ctx.settings
     name, package, infolet = settings.report_name, settings.report_package, settings.report_infolet
 

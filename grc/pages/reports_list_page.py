@@ -6,6 +6,7 @@ Interface:
     row = reports.row("MS_GRC_Risk Report", "GRC")   # by Name and package, or None
     row.duplicate(title="Risk Information Report", name="MS_GRX_RISK_INFORMATION_REPORT", package="GRX")
     designer = row.open()                        # the report designer (Edit Report)
+    viewer = row.view()                          # play button: the report with its data
 
 A row is identified by the report's Name and package, read from its link
 (``/designer/report/<PACKAGE>-<Name>``), not by its title: titles are not unique
@@ -16,13 +17,14 @@ from __future__ import annotations
 
 import logging
 import re
-import time
 from urllib.parse import unquote
 
 from playwright.sync_api import Locator, Page, expect
 
 from grc.pages.report_designer_page import ReportDesigner
-from grc.pages.widgets import dialog_text, error_banner_details, exact_text, newest_dialog, pick_select2_option
+from grc.pages.report_viewer_page import ReportViewer, ReportViewError
+from grc.pages.duplicate_dialog import DuplicateDialog, DuplicateError
+from grc.pages.widgets import pick_select2_option
 
 log = logging.getLogger(__name__)
 
@@ -133,89 +135,38 @@ class ReportRow:
         designer.wait_until_open(self.name)
         return designer
 
+    def view(self, timeout_ms: int = 120_000) -> ReportViewer:
+        """Play button (right of the row): open the report and wait for its data."""
+        page = self._page
+        log.info("Viewing report '%s' (%s, package %s)", self.title, self.name, self.package)
+        play = self._row.locator('a.btn[href^="/report/"]').or_(self._row.locator("a:has(.icn-play)")).first
+        try:
+            with page.expect_response(
+                lambda r: r.request.method == "POST" and re.search(r"/reports/\d+/data$", r.url) is not None,
+                timeout=timeout_ms,
+            ) as data:
+                play.click()
+        except Exception:
+            raise ReportViewError(f"Report '{self.title}' did not load its data") from None
+        if not data.value.ok:
+            raise ReportViewError(f"Report '{self.title}': loading its data failed (HTTP {data.value.status})")
+        viewer = ReportViewer(page)
+        viewer.wait_until_open(self.title)
+        return viewer
+
     def duplicate(self, title: str, name: str, package: str, timeout_ms: int = 60_000) -> list[str]:
         """Three-dot menu > Duplicate, fill Title, Name and Package, click Duplicate.
 
         Returns the messages MetricStream showed. Whether the copy exists is for the caller
         to check (search for it); a dialog that stays open is reported with its errors.
         """
-        page = self._page
         log.info("Duplicating '%s' as '%s' (%s) in package %s", self.title, title, name, package)
         self._row.locator(self._MENU_BUTTON).click()
         self._row.locator(self._DUPLICATE).click()
-        dialog = page.locator(".modal:visible").filter(has_text="Duplicate Report").last
-        dialog.wait_for(state="visible")
-        dialog.locator("#title").fill(title)
-        dialog.locator("#name").fill(name)
-        if self._chosen_package(dialog).lower() != package.lower():
-            self._pick_package(dialog, package)
-        chosen = self._chosen_package(dialog)
-        if chosen.lower() != package.lower():
-            raise ReportDuplicateError(f"Package {package} was not taken (the dialog shows '{chosen}')")
-
-        before = set(error_banner_details(page))
-        dialog.locator("button#done").click()
-        seen: list[str] = []
-        deadline = time.monotonic() + timeout_ms / 1000
-        while time.monotonic() < deadline:
-            if not dialog.is_visible():
-                log.info("Duplicate dialog closed")
-                return seen
-            for line in error_banner_details(page) + self._dialog_errors(dialog):
-                if line not in before:
-                    before.add(line)
-                    seen.append(line)
-                    log.info("Duplicate message: %s", line)
-            other = newest_dialog(page)
-            if other is not None and other.filter(has_text="Duplicate Report").count() == 0:
-                text = dialog_text(other)
-                if text not in seen:
-                    seen.append(text)
-                    log.info("Duplicate dialog: %s", text)
-            if seen:
-                break
-            page.wait_for_timeout(500)
-        raise ReportDuplicateError(
-            f"MetricStream did not duplicate the report: {' | '.join(seen) or 'the dialog stayed open with no message'}"
-        )
-
-    def _chosen_package(self, dialog: Locator) -> str:
-        chosen = dialog.locator(".select2-chosen")
-        if chosen.count():
-            return chosen.first.inner_text().strip()
-        return dialog.locator("select").first.evaluate("s => s.options[s.selectedIndex]?.text || ''").strip()
-
-    def _pick_package(self, dialog: Locator, package: str) -> None:
-        page = self._page
-        dialog.locator(".icn-plus").first.click()
-        picker = page.locator(".modal:visible").filter(has=page.locator("input[name=lovSelect]")).last
-        picker.wait_for(state="visible")
-        search = picker.locator("input.popupSearchbox")
-        rows = picker.locator("tr:has(input[name=lovSelect])")
-        # Type only once the first page of packages has loaded: loading clears the box.
-        rows.first.wait_for(state="visible", timeout=30_000)
-        row = rows.filter(has=page.locator("td", has_text=exact_text(package)))
-        for attempt in range(1, 4):
-            search.fill(package)
-            search.press("Enter")
-            try:
-                row.first.wait_for(state="visible", timeout=5_000)
-                break
-            except Exception:
-                shown = search.input_value()
-                log.info("Select Package: %s not listed yet (search box shows '%s'); attempt %d", package, shown, attempt)
-        else:
-            raise ReportDuplicateError(f"Package {package} is not offered in Select Package") from None
-        row.first.locator("input[name=lovSelect]").check()
-        picker.locator("#done").click()
-        picker.wait_for(state="hidden")
-        log.info("Package %s selected", package)
-
-    @staticmethod
-    def _dialog_errors(dialog: Locator) -> list[str]:
-        """Inline field errors in the Duplicate dialog (e.g. a name that is taken), as shown."""
-        return dialog.evaluate(
-            """d => [...d.querySelectorAll('.error, .help-block, .text-danger, [class*=error-msg]')]
-                 .filter(e => e.offsetParent && e.textContent.trim())
-                 .map(e => e.textContent.replace(/\\s+/g, ' ').trim())"""
-        )
+        dialog = DuplicateDialog.wait_for(self._page, "Duplicate Report")
+        try:
+            dialog.fill(title, name)
+            dialog.set_package(package)
+            return dialog.submit(timeout_ms)
+        except DuplicateError as exc:
+            raise ReportDuplicateError(str(exc)) from None

@@ -65,7 +65,12 @@ class Settings:
     form_package: str = "GRX"
     form_section: str = "Additional Details"
     form_fields: tuple[FieldSpec, ...] = ()
-    infolet_name: str = "MS GRX Risk Infolet"
+    infolet_name: str = "MS GRX Risk Infolet"  # title of the extended infolet (searched, and Title of a copy)
+    # When the extended infolet does not exist yet, it is copied from this out-of-the-box one.
+    infolet_system_name: str = "MS GRX Risk Infolet"  # Name field of the copy
+    infolet_package: str = "GRX"
+    infolet_source_name: str = "MS GRC Risk Infolet"
+    infolet_source_package: str = "GRC"
     infolet_fields: tuple[str, ...] = ()  # labels of form fields to add as infolet columns
     infolet_sql_hints: str = ""           # extra guidance for the LLM, e.g. which table/join to use
     infolet_save: bool = False            # False: validate only (preview); True: Save Changes too
@@ -128,6 +133,10 @@ def load_settings(env_file: Path | None = None) -> Settings:
         form_section=os.getenv("FORM_SECTION", "Additional Details").strip(),
         form_fields=form_fields,
         infolet_name=os.getenv("INFOLET_NAME", "MS GRX Risk Infolet").strip(),
+        infolet_system_name=(os.getenv("INFOLET_SYSTEM_NAME") or os.getenv("INFOLET_NAME") or "MS GRX Risk Infolet").strip(),
+        infolet_package=(os.getenv("INFOLET_PACKAGE") or os.getenv("FORM_PACKAGE") or "GRX").strip(),
+        infolet_source_name=os.getenv("INFOLET_SOURCE_NAME", "MS GRC Risk Infolet").strip(),
+        infolet_source_package=os.getenv("INFOLET_SOURCE_PACKAGE", "GRC").strip(),
         # Default: the fields this run adds to the form.
         infolet_fields=_as_list("INFOLET_FIELDS") or tuple(spec.label for spec in form_fields),
         infolet_sql_hints=os.getenv("INFOLET_SQL_HINTS", "").strip(),

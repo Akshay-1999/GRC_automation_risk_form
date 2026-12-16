@@ -20,6 +20,7 @@ from grc.flows import (
     open_form,
     publish_form,
     update_infolet,
+    view_report,
 )
 from grc.flows.context import StepContext
 
@@ -44,13 +45,22 @@ FLOWS: dict[str, Step] = {
     "activate_infolet": Step(activate_infolet.run, requires=("update_infolet",)),
     # Needs only sign-in, so it also runs alone on an infolet that is already active.
     "create_report": Step(create_report.run, requires=("login",)),
+    # create_report ends by viewing the report; this runs the viewing alone. Changes nothing.
+    "view_report": Step(view_report.run, requires=("login",)),
+}
+
+
+# Names for several steps at once. "full": the whole flow, form > infolet > report > view
+# (each step reuses what is already extended and extends what is not).
+GROUPS: dict[str, tuple[str, ...]] = {
+    "full": ("publish_form", "activate_infolet", "create_report"),
 }
 
 
 def plan(names: list[str]) -> list[str]:
-    """The requested steps plus everything they require, in registry order."""
+    """The requested steps (groups expanded) plus everything they require, in registry order."""
     needed: set[str] = set()
-    pending = list(names) or ["login"]
+    pending = [step for name in (names or ["login"]) for step in GROUPS.get(name, (name,))]
     while pending:
         name = pending.pop()
         if name not in needed:

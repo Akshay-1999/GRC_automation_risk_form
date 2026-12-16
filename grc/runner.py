@@ -20,7 +20,7 @@ import shutil
 from playwright.sync_api import sync_playwright
 
 from grc.config import Settings
-from grc.flows import FLOWS, plan as plan_steps
+from grc.flows import FLOWS, GROUPS, plan as plan_steps
 from grc.flows.context import StepContext
 from grc.reporting import recorded_run
 
@@ -34,10 +34,10 @@ class UnknownFlowError(Exception):
 
 
 def run_flows(names: list[str], settings: Settings) -> None:
-    unknown = [name for name in names if name not in FLOWS]
+    unknown = [name for name in names if name not in FLOWS and name not in GROUPS]
     if unknown:
         raise UnknownFlowError(
-            f"Unknown flow(s): {', '.join(unknown)}. Available: {', '.join(FLOWS)}"
+            f"Unknown flow(s): {', '.join(unknown)}. Available: {', '.join([*GROUPS, *FLOWS])}"
         )
 
     plan = plan_steps(names)
