@@ -97,11 +97,14 @@ class Settings:
 
 
 def load_settings(env_file: Path | None = None) -> Settings:
-    """Read settings from the environment, loading ``.env`` first if present.
+    """Read settings from ``.env``, falling back to the environment for keys it lacks.
 
+    ``.env`` wins over values already in the environment: editors such as VS Code
+    (``python.terminal.useEnvFile``) copy ``.env`` into a terminal when it opens, so
+    without this an edited ``.env`` is silently ignored until the terminal is reopened.
     Raises ConfigError naming every missing required key.
     """
-    load_dotenv(env_file or PROJECT_ROOT / ".env")
+    load_dotenv(env_file or PROJECT_ROOT / ".env", override=True)
 
     required = ("GRC_BASE_URL", "GRC_USERNAME", "GRC_PASSWORD")
     missing = [key for key in required if not os.getenv(key)]

@@ -17,6 +17,21 @@ from grc.config import LlmSettings
 from grc.llm.base import LlmError
 
 
+def _find_executable(command: str) -> str | None:
+    """Full path of ``command``, preferring something Windows can actually start.
+
+    npm installs a tool as three files: ``claude`` (a shell script for Git Bash),
+    ``claude.cmd`` and ``claude.ps1``. Some Python versions' shutil.which return the
+    extensionless script, which Windows cannot run ("not a valid Win32 application"),
+    so on Windows a name without an extension is tried with each PATHEXT extension first.
+    """
+    if os.name == "nt" and not os.path.splitext(command)[1]:
+        for ext in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";"):
+            if ext and (found := shutil.which(command + ext)):
+                return found
+    return shutil.which(command)
+
+
 class CliProvider:
     name = "cli"
 
@@ -25,8 +40,7 @@ class CliProvider:
             raise LlmError("LLM_PROVIDER=cli needs LLM_CLI_COMMAND, e.g. 'claude -p'")
         # Windows-style splitting keeps backslashes in paths like C:\tools\claude.exe.
         args = [arg.strip('"') for arg in shlex.split(settings.cli_command, posix=os.name != "nt")]
-        # On Windows, npm-installed tools are .cmd shims; which() finds them via PATHEXT.
-        executable = shutil.which(args[0])
+        executable = _find_executable(args[0])
         if executable is None:
             raise LlmError(f"LLM_CLI_COMMAND: '{args[0]}' was not found on PATH")
         self._args = [executable, *args[1:]]

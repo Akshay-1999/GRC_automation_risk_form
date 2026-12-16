@@ -284,5 +284,6 @@ removed: it added both columns and the `A_MS_GRX_RISK` join, and MetricStream re
 | Browser never opens / `Executable doesn't exist` | `python -m playwright install chromium` |
 | A step fails | Open the run's `report.html`: the failed screenshot shows the screen at the time, and `run.log` has the full traceback |
 | Timeouts on a slow server | Raise `DEFAULT_TIMEOUT_MS` in `.env` |
+| Edited `.env` but the run's `Settings:` log line shows old values | `.env` always wins over values already in the terminal (VS Code copies `.env` into a terminal when it opens). If you still see old values, check you saved `.env` and that a key isn't listed twice (the last one counts) |
 | `Set LLM_PROVIDER in .env` | Choose `anthropic`, `openai`, `gemini` or `cli` (only needed when a column is missing from the SQL) |
 | `claude ... does not support this model; version ... or newer is required` | Run `claude update`, or pin a model: `LLM_CLI_COMMAND=claude -p --model claude-opus-4-8` |
