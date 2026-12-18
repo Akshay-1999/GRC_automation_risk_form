@@ -16,9 +16,9 @@
    the LLM gets the message as shown and corrects the SQL (checked: binds, new columns and
    every existing alias kept), and Validate runs again, up to INFOLET_FIX_ATTEMPTS times.
    Then the step fails with the message MetricStream showed.
-6. INFOLET_SAVE=true: Save Changes, then reopen the infolet and check every new column is
+6. INFOLET_SAVE=true (default): Save Changes, then reopen the infolet and check every new column is
    in the saved SQL (the save is judged by that, not by any message's wording).
-   INFOLET_SAVE=false (default): stop after Validate; nothing is saved.
+   INFOLET_SAVE=false: stop after Validate; nothing is saved.
 
 Evidence in the run folder: infolet_sql_original.sql, infolet_sql_updated.sql,
 llm_prompt.txt, llm_reply.txt, llm_sql_fix_<n>_prompt/reply.txt, infolet_validation.txt,

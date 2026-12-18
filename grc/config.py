@@ -59,8 +59,8 @@ class Settings:
     default_timeout_ms: int = 30_000
     post_login_wait_s: float = 5
     close_delay_s: float = 5
-    record_video: bool = False  # recording.webm of the whole browser session, in the run folder
-    record_trace: bool = False  # trace.zip (Playwright trace: every action, DOM snapshot, network)
+    record_video: bool = True  # recording.webm of the whole browser session, in the run folder
+    record_trace: bool = True  # trace.zip (Playwright trace: every action, DOM snapshot, network)
     form_name: str = "Risk"
     form_package: str = "GRX"
     form_section: str = "Additional Details"
@@ -73,7 +73,7 @@ class Settings:
     infolet_source_package: str = "GRC"
     infolet_fields: tuple[str, ...] = ()  # labels of form fields to add as infolet columns
     infolet_sql_hints: str = ""           # extra guidance for the LLM, e.g. which table/join to use
-    infolet_save: bool = False            # False: validate only (preview); True: Save Changes too
+    infolet_save: bool = True             # True: Save Changes too; False: validate only (preview)
     infolet_alias_strip_prefix: str = "A_"  # column alias = Unique Name without this prefix
     # Columns page labels to set before saving, {column name: label}, e.g. {"CREATED_BY": "RISK_CREATED_BY"}.
     infolet_column_labels: dict[str, str] = field(default_factory=dict)
@@ -126,8 +126,8 @@ def load_settings(env_file: Path | None = None) -> Settings:
         default_timeout_ms=_as_int("DEFAULT_TIMEOUT_MS", 30_000),
         post_login_wait_s=_as_float("POST_LOGIN_WAIT_SECONDS", 5),
         close_delay_s=_as_float("CLOSE_DELAY_SECONDS", 5),
-        record_video=_as_bool(os.getenv("RECORD_VIDEO", "false")),
-        record_trace=_as_bool(os.getenv("RECORD_TRACE", "false")),
+        record_video=_as_bool(os.getenv("RECORD_VIDEO", "true")),
+        record_trace=_as_bool(os.getenv("RECORD_TRACE", "true")),
         form_name=os.getenv("FORM_NAME", "Risk").strip(),
         form_package=os.getenv("FORM_PACKAGE", "GRX").strip(),
         form_section=os.getenv("FORM_SECTION", "Additional Details").strip(),
@@ -140,7 +140,7 @@ def load_settings(env_file: Path | None = None) -> Settings:
         # Default: the fields this run adds to the form.
         infolet_fields=_as_list("INFOLET_FIELDS") or tuple(spec.label for spec in form_fields),
         infolet_sql_hints=os.getenv("INFOLET_SQL_HINTS", "").strip(),
-        infolet_save=_as_bool(os.getenv("INFOLET_SAVE", "false")),
+        infolet_save=_as_bool(os.getenv("INFOLET_SAVE", "true")),
         # Set but empty means "keep the Unique Name as it is".
         infolet_alias_strip_prefix=os.getenv("INFOLET_ALIAS_STRIP_PREFIX", "A_").strip(),
         infolet_column_labels=_as_mapping("INFOLET_COLUMN_LABELS"),

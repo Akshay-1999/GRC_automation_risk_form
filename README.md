@@ -65,8 +65,8 @@ Settings in `.env`:
 | `REPORT_TITLE`, `REPORT_NAME` | Title and Name of the new report | `Risk Information Report`, `MS_GRX_RISK_INFORMATION_REPORT` |
 | `REPORT_PACKAGE` | Package of the new report | `FORM_PACKAGE` |
 | `REPORT_INFOLET` | Data source of the new report | `INFOLET_NAME` |
-| `RECORD_VIDEO` | Record the browser session to `recording.webm` in the run folder | `false` |
-| `RECORD_TRACE` | Write a Playwright trace (`trace.zip`: each action with screenshots, page snapshot and network) to the run folder; open with `playwright show-trace <path>`. Starts after sign-in, so the password is not in it | `false` |
+| `RECORD_VIDEO` | Record the browser session to `recording.webm` in the run folder | `true` |
+| `RECORD_TRACE` | Write a Playwright trace (`trace.zip`: each action with screenshots, page snapshot and network) to the run folder; open with `playwright show-trace <path>`. Starts after sign-in, so the password is not in it | `true` |
 | `INFOLET_NAME` | Infolet to add the fields to (exact title in the Infolets list) | `MS GRX Risk Infolet` |
 | `INFOLET_PACKAGE` | Package of that infolet | `FORM_PACKAGE` |
 | `INFOLET_SOURCE_NAME`, `INFOLET_SOURCE_PACKAGE` | When `INFOLET_NAME` is not in `INFOLET_PACKAGE` yet, this infolet is copied (three-dot menu > Copy) with Title `INFOLET_NAME`, Name `INFOLET_SYSTEM_NAME` and Package `INFOLET_PACKAGE`. Needs `INFOLET_SAVE=true` | `MS GRC Risk Infolet`, `GRC` |
@@ -78,7 +78,7 @@ Settings in `.env`:
 | `INFOLET_LABEL_FIX_PREFIX` | Fallback when no LLM is set up or its label fix fails the checks: a label MetricStream's message names becomes prefix + label (`CREATED_BY` -> `RISK_CREATED_BY`). Also the style the LLM is asked to follow. Empty: no fallback | empty |
 | `INFOLET_DEACTIVATE_REFUSED` | When MetricStream refuses to deactivate the infolet (a report or another object depends on it): `continue` logs its reason and updates the SQL with the infolet active, then saves its columns; `stop` fails the step | `continue` |
 | `INFOLET_FIX_ATTEMPTS` | Automatic fix rounds when MetricStream rejects the SQL at Validate or the column labels at Save: the LLM gets the message as shown, its fix is checked, then tried again. `0`: stop at the first error | `2` |
-| `INFOLET_SAVE` | `false`: stop after Validate (preview). `true`: Save Changes, then reopen the infolet and check the columns were saved | `false` |
+| `INFOLET_SAVE` | `false`: stop after Validate (preview). `true`: Save Changes, then reopen the infolet and check the columns were saved | `true` |
 | `LLM_PROVIDER` | Who writes the updated SQL: `anthropic`, `openai`, `gemini` or `cli` | required for `update_infolet` when a column is missing |
 | `LLM_MODEL` | Model name. `anthropic` defaults to `claude-opus-5-5`; `openai` and `gemini` need one | per provider |
 | `LLM_SQL_FIX_PROMPT_FILE`, `LLM_LABEL_FIX_PROMPT_FILE` | Prompts for the two automatic fixes | `grc/prompts/infolet_sql_fix.txt`, `infolet_labels_fix.txt` |
