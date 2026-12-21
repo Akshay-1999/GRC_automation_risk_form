@@ -93,6 +93,9 @@ class Settings:
     report_name: str = "MS_GRX_RISK_INFORMATION_REPORT"
     report_package: str = "GRX"
     report_infolet: str = "MS GRX Risk Infolet"      # data source of the new report
+    # Report column labels: new fields get their form label, other columns the source report's
+    # label; these {column name: label} pairs override both.
+    report_column_labels: dict[str, str] = field(default_factory=dict)
     llm: LlmSettings = field(default_factory=LlmSettings)
     artifacts_dir: Path = PROJECT_ROOT / "artifacts"
 
@@ -154,6 +157,7 @@ def load_settings(env_file: Path | None = None) -> Settings:
         # Defaults follow the form's package and the infolet this run updates.
         report_package=(os.getenv("REPORT_PACKAGE") or os.getenv("FORM_PACKAGE") or "GRX").strip(),
         report_infolet=(os.getenv("REPORT_INFOLET") or os.getenv("INFOLET_NAME") or "MS GRX Risk Infolet").strip(),
+        report_column_labels=_as_mapping("REPORT_COLUMN_LABELS"),
         llm=LlmSettings(
             provider=os.getenv("LLM_PROVIDER", "").strip().lower(),
             model=os.getenv("LLM_MODEL", "").strip(),

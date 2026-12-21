@@ -8,6 +8,9 @@ Interface:
     designer.go_to_data_setup()                # Next (Data Source) > Next (Visualization)
     designer.unassigned_columns()              # infolet columns not in the report yet
     designer.add_all_columns()                 # Add Columns > move all (>>) > apply (check mark)
+    designer.labels()                          # Label of each column in Data Setup
+    designer.set_label("RISK_ID", "ID")        # edit a Label in the grid (kept on Publish)
+    report_labels(page, base_url, "GRC", "MS_GRC_Risk Report")   # {column: label} as saved (API)
     messages = designer.publish()
     designer.cancel()                          # leave without publishing
 
@@ -20,6 +23,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+from urllib.parse import quote
 
 from playwright.sync_api import Page, expect
 
@@ -34,6 +38,19 @@ _LEAVE = re.compile(r"^\s*(discard and leave|discard|leave|ok|yes)\s*$", re.IGNO
 
 class ReportDesignerError(Exception):
     """The report designer did not behave as expected."""
+
+
+def report_labels(page: Page, base_url: str, package: str, name: str) -> dict[str, str]:
+    """{column name: label} of a report as saved on the server (read-only API call, same session).
+
+    Only columns that are in the report are listed. Raises ReportDesignerError if the server refuses.
+    """
+    url = f"{base_url}/metricstream/api/7.0/reports/{quote(f'{package}-{name}')}?limited=false"
+    response = page.request.get(url)
+    if not response.ok:
+        raise ReportDesignerError(f"Could not read report '{name}' ({package}): HTTP {response.status}")
+    columns = response.json().get("columns") or []
+    return {c["name"]: c["display_name"] for c in columns if c.get("name") and c.get("display_name")}
 
 
 class ReportDesigner:
@@ -118,6 +135,43 @@ class ReportDesigner:
         page.locator(self._VISUALIZATION).get_by_role("button", name="Next").click()
         page.locator(self._ADD_COLUMNS).wait_for(state="visible", timeout=timeout_ms)
         log.info("On Data Setup")
+
+    # In a Data Setup row, the first editable cell shown is the Label (the Column Name cell is hidden).
+    _LABEL_CELL = "td.string-cell.editable.renderable"
+
+    def labels(self) -> list[str]:
+        """The Label of every column in Data Setup, top to bottom ("" for rows without one)."""
+        return self._page.evaluate(
+            """([panel, cell]) => [...document.querySelectorAll(panel + ' tr')].map(r => {
+                const c = r.querySelector(cell); return c ? c.innerText.trim() : ''; })""",
+            [self._DATA_SETUP, self._LABEL_CELL],
+        )
+
+    def set_label(self, current: str, new: str) -> bool:
+        """Change the Label of the column labelled ``current`` to ``new`` (Data Setup grid).
+
+        Returns False, changing nothing, when no column or more than one column has that label.
+        The change is kept only when the report is published.
+        """
+        page = self._page
+        labels = self.labels()  # one entry per row of the panel, so the index is the row's
+        if labels.count(current) != 1:
+            log.info("Label '%s': %d columns have it; not changed", current, labels.count(current))
+            return False
+        row = page.locator(f"{self._DATA_SETUP} tr").nth(labels.index(current))
+        cell = row.locator(self._LABEL_CELL).first
+        cell.scroll_into_view_if_needed()
+        cell.click()
+        box = cell.locator("input")
+        box.wait_for(state="visible")
+        box.fill(new)
+        box.press("Enter")
+        try:
+            expect(cell).to_have_text(new)
+        except AssertionError:
+            raise ReportDesignerError(f"Label '{current}' did not change to '{new}'") from None
+        log.info("Label %s -> %s", current, new)
+        return True
 
     def unassigned_columns(self) -> list[str]:
         """Infolet columns not in the report yet, as Add Columns lists them (the chooser is closed again)."""

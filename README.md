@@ -65,6 +65,7 @@ Settings in `.env`:
 | `REPORT_TITLE`, `REPORT_NAME` | Title and Name of the new report | `Risk Information Report`, `MS_GRX_RISK_INFORMATION_REPORT` |
 | `REPORT_PACKAGE` | Package of the new report | `FORM_PACKAGE` |
 | `REPORT_INFOLET` | Data source of the new report | `INFOLET_NAME` |
+| `REPORT_COLUMN_LABELS` | Report column labels, `COLUMN=Label;...`. Without it, columns get the source report's labels (e.g. `RISK_ID` "ID") and fields added in the run get their form label; this overrides both | empty |
 | `RECORD_VIDEO` | Record the browser session to `recording.webm` in the run folder | `true` |
 | `RECORD_TRACE` | Write a Playwright trace (`trace.zip`: each action with screenshots, page snapshot and network) to the run folder; open with `playwright show-trace <path>`. Starts after sign-in, so the password is not in it | `true` |
 | `INFOLET_NAME` | Infolet to add the fields to (exact title in the Infolets list) | `MS GRX Risk Infolet` |
@@ -276,8 +277,13 @@ Any message with words like error, failed or invalid fails the step with that me
      keeps the columns and their labels.
    - Next > Next to Data Setup > Add Columns: every column not in the report yet is moved across
      (`>>`) and applied. After new fields, only they are added.
-   - Publish (only if something changed). Passes when the reopened report uses `REPORT_INFOLET` and
-     Add Columns has nothing left to add. Evidence: `report_columns_added.json`, `report_publish.txt`.
+   - Labels: each column the source report labels gets that label (`RISK_ID` "ID", `CREATED_DATE`
+     "Created On"; read from the source report with a read-only API call), each field added in the run
+     gets its form label, and `REPORT_COLUMN_LABELS` overrides both. A label already used by another
+     column is not set twice.
+   - Publish (only if something changed). Passes when the reopened report uses `REPORT_INFOLET`,
+     Add Columns has nothing left to add and the saved labels are the ones set. Evidence:
+     `report_columns_added.json`, `report_labels.json`, `report_publish.txt`.
 
 8. **View** (step 7, the last; run at the end of `create_report`, or alone with `view_report`): search `REPORT_NAME` in `REPORT_PACKAGE`, click the
    **play** button on the right of the row; the report opens and its data must load. Hide Filters, then
