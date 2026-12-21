@@ -15,6 +15,7 @@ import logging
 import time
 
 from playwright.sync_api import Locator, Page
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from grc.pages.widgets import exact_text, pick_select2_option
 
@@ -39,8 +40,7 @@ class FormsListPage:
         page.locator(self._SEARCH).fill(text)
 
         package_filter = page.locator(self._PACKAGE_FILTER)
-        while package_filter.locator(".select2-search-choice-close").count():
-            package_filter.locator(".select2-search-choice-close").first.click()
+        self._clear_packages(package_filter)
         if package:
             pick_select2_option(page, package_filter.locator("input.select2-input"), package)
 
@@ -48,6 +48,24 @@ class FormsListPage:
         page.locator(self._APPLY).click()
         self._wait_for_results(previous=before)
         log.info("Filter applied: %s", page.locator(self._RESULT_COUNT).first.inner_text().strip())
+
+    @staticmethod
+    def _clear_packages(package_filter: Locator, attempts: int = 10) -> None:
+        """Remove every chosen package from the filter.
+
+        The filter panel re-draws while a chip is removed, so a click can land on a chip that is
+        then replaced, or already gone: each round clicks briefly and then counts the chips again.
+        """
+        chips = package_filter.locator(".select2-search-choice-close")
+        for _ in range(attempts):
+            if chips.count() == 0:
+                return
+            try:
+                chips.first.click(timeout=2_000)
+            except PlaywrightTimeoutError:
+                pass  # re-drawn or already removed: count again
+        if chips.count():
+            raise RuntimeError(f"Could not clear the package filter ({chips.count()} package(s) still chosen)")
 
     def row(self, name: str, package: str | None = None, prefer_configurable: bool = False) -> FormRow | None:
         """The form titled exactly ``name``, or None.
@@ -148,4 +166,5 @@ class FormRow:
 
     def open(self) -> None:
         log.info("Opening form '%s' (package %s)", self.name, self.package)
-        self._row.locator("h5 a").first.click()
+        # An extended form's row can also hold a hidden link to its derived copy: click the visible one.
+        self._row.locator("h5 a:visible").first.click()
