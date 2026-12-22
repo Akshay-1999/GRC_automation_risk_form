@@ -8,14 +8,17 @@ the inputs move from .env to Excel only this module changes.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from dotenv import load_dotenv
 
 from grc.model import FieldSpec
 
-__all__ = ["ConfigError", "FieldSpec", "LlmSettings", "Settings", "load_settings", "parse_fields"]
+__all__ = [
+    "OVERRIDABLE", "ConfigError", "FieldSpec", "LlmSettings", "Settings",
+    "load_settings", "parse_fields", "with_overrides",
+]
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -71,6 +74,9 @@ class Settings:
     infolet_package: str = "GRX"
     infolet_source_name: str = "MS GRC Risk Infolet"
     infolet_source_package: str = "GRC"
+    # Infolet Group to add the infolet to when it is in none (a report can only use an infolet that
+    # is in a group). Empty: after a copy, the group MetricStream itself chose is used.
+    infolet_group: str = ""
     infolet_fields: tuple[str, ...] = ()  # labels of form fields to add as infolet columns
     infolet_sql_hints: str = ""           # extra guidance for the LLM, e.g. which table/join to use
     infolet_save: bool = True             # True: Save Changes too; False: validate only (preview)
@@ -140,6 +146,7 @@ def load_settings(env_file: Path | None = None) -> Settings:
         infolet_package=(os.getenv("INFOLET_PACKAGE") or os.getenv("FORM_PACKAGE") or "GRX").strip(),
         infolet_source_name=os.getenv("INFOLET_SOURCE_NAME", "MS GRC Risk Infolet").strip(),
         infolet_source_package=os.getenv("INFOLET_SOURCE_PACKAGE", "GRC").strip(),
+        infolet_group=os.getenv("INFOLET_GROUP", "").strip(),
         # Default: the fields this run adds to the form.
         infolet_fields=_as_list("INFOLET_FIELDS") or tuple(spec.label for spec in form_fields),
         infolet_sql_hints=os.getenv("INFOLET_SQL_HINTS", "").strip(),
@@ -169,6 +176,58 @@ def load_settings(env_file: Path | None = None) -> Settings:
             label_fix_prompt_file=_as_path("LLM_LABEL_FIX_PROMPT_FILE", DEFAULT_LABEL_FIX_PROMPT_FILE),
         ),
     )
+
+
+# Settings a run may take from somewhere other than .env (the chat), with what each means.
+# Values are text, written as in .env (FORM_FIELDS syntax for form_fields, ';' lists).
+OVERRIDABLE: dict[str, str] = {
+    "form_name": "Form to extend, e.g. Risk",
+    "form_package": "Package the form is extended into, e.g. GRX",
+    "form_section": "Form section the new fields go in, e.g. Details",
+    "form_fields": "Fields to add: 'label|data type[|size]' separated by ';', e.g. 'Risk Remarks|Normal Text|255;Risk Rank|Number|10'",
+    "infolet_fields": "Labels of form fields to add as infolet columns, ';'-separated (default: the form_fields labels)",
+    "infolet_name": "Title of the extended infolet (default for infolet_system_name and report_infolet too)",
+    "infolet_system_name": "Name field of the extended infolet",
+    "infolet_source_name": "Out-of-the-box infolet copied when the extended one does not exist",
+    "infolet_group": "Infolet Group to add the infolet to when it is in none",
+    "infolet_sql_hints": "Extra guidance for the AI writing the infolet SQL, e.g. which table/join to use",
+    "report_source_name": "Name of the out-of-the-box report to duplicate",
+    "report_title": "Title of the new report",
+    "report_name": "Name of the new report",
+    "report_infolet": "Data source (infolet title) of the report",
+}
+
+
+def with_overrides(settings: Settings, overrides: dict[str, str]) -> Settings:
+    """``settings`` with the given OVERRIDABLE values replaced, following the same defaults as .env.
+
+    A new infolet_name also becomes infolet_system_name and report_infolet, a new form_package
+    the infolet and report package, and new form_fields the infolet_fields, unless those are given.
+    Raises ConfigError for an unknown name or a bad value.
+    """
+    unknown = sorted(set(overrides) - set(OVERRIDABLE))
+    if unknown:
+        raise ConfigError(f"Unknown setting(s): {', '.join(unknown)}. Allowed: {', '.join(OVERRIDABLE)}")
+    values: dict[str, object] = {}
+    for key, raw in overrides.items():
+        text = str(raw).strip()
+        if not text and key not in ("infolet_group", "infolet_sql_hints"):
+            raise ConfigError(f"{key} must not be empty")
+        if key == "form_fields":
+            values[key] = parse_fields(text)
+        elif key == "infolet_fields":
+            values[key] = tuple(item.strip() for item in text.split(";") if item.strip())
+        else:
+            values[key] = text
+    if "infolet_name" in values:
+        values.setdefault("infolet_system_name", values["infolet_name"])
+        values.setdefault("report_infolet", values["infolet_name"])
+    if "form_package" in values:
+        values.setdefault("infolet_package", values["form_package"])
+        values.setdefault("report_package", values["form_package"])
+    if "form_fields" in values:
+        values.setdefault("infolet_fields", tuple(spec.label for spec in values["form_fields"]))
+    return replace(settings, **values)
 
 
 def parse_fields(raw: str) -> tuple[FieldSpec, ...]:

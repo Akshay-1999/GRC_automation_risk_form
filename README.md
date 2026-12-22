@@ -74,6 +74,7 @@ Settings in `.env`:
 | `INFOLET_SYSTEM_NAME` | Name field of the copy | `INFOLET_NAME` |
 | `INFOLET_FIELDS` | Form field labels to add as infolet columns, separated by `;` | the `FORM_FIELDS` labels |
 | `INFOLET_SQL_HINTS` | Extra guidance for the LLM, e.g. the table and join the columns come from | none |
+| `INFOLET_GROUP` | Infolet Group to add the infolet to when it is in none (reports can only use an infolet that is in a group) | the group chosen at copy |
 | `INFOLET_ALIAS_STRIP_PREFIX` | New column alias = the field's Unique Name without this prefix, e.g. `A.A_RISK_IMPACT_X13 AS RISK_IMPACT`; the LLM's SQL is rejected if it uses another alias. Empty keeps the Unique Name | `A_` |
 | `INFOLET_COLUMN_LABELS` | Columns page labels to set before saving, `COLUMN=LABEL;COLUMN=LABEL`, e.g. `CREATED_BY=RISK_CREATED_BY` | none |
 | `INFOLET_LABEL_FIX_PREFIX` | Fallback when no LLM is set up or its label fix fails the checks: a label MetricStream's message names becomes prefix + label (`CREATED_BY` -> `RISK_CREATED_BY`). Also the style the LLM is asked to follow. Empty: no fallback | empty |
@@ -88,6 +89,35 @@ Settings in `.env`:
 | `LLM_TIMEOUT_SECONDS` | Longest wait for the LLM's answer | `300` |
 | `LLM_PROMPT_FILE` | Prompt template (`{{EXISTING_SQL}}`, `{{NEW_COLUMNS}}`, `{{HINTS}}`) | `grc/prompts/infolet_sql.txt` |
 | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY` | API key for the chosen provider (read by its SDK) | none |
+
+## Chat (ask in plain words, click Run)
+
+```powershell
+pip install -r requirements-llm.txt
+python -m grc.chat      # then open http://127.0.0.1:8000
+```
+
+How the chat reaches Claude (`CHAT_BACKEND`, chosen automatically when not set):
+- `cli` (when no `ANTHROPIC_API_KEY` is set): uses `LLM_CLI_COMMAND` from `.env`, e.g. `claude -p`,
+  with your Claude Code sign-in. No API key needed. Slower: about 1 minute per reply, as
+  `claude -p` starts fresh each time. Claude answers with one JSON action per call
+  (say / check_server / propose_run), which the app checks before doing anything.
+- `api` (when `ANTHROPIC_API_KEY` is set, or `CHAT_BACKEND=api` after `ant auth login`): the Claude
+  API with real tool calls. Faster; billed to the Console organization.
+
+Describe the change ("Add a Risk Remarks text field (255) to Risk and show it in the report").
+Claude reads the current `.env` settings, checks the server **read-only** (form extended or not,
+infolet and its Infolet Group, report and the infolet it reads), and shows a **plan card**. Nothing
+changes until you click **Run**: the run is the same code as `python main.py`, with `.env` plus the
+values on the card for that run only (`.env` itself is not edited). One run at a time; progress and
+the live log show on the right, and the result links to the run's `report.html`.
+
+- Claude has no tool that runs anything; only the Run button starts a plan it proposed.
+- The read-only check aborts every request that could write (see `grc/chat/lookups.py`).
+- The app listens on 127.0.0.1 only; the password never goes to Claude.
+- Settings the chat may change: `OVERRIDABLE` in `grc/config.py`. `CHAT_MODEL` (default
+  `claude-opus-5-5`), `CHAT_EFFORT` (default `medium`), `CHAT_PORT` (default `8000`).
+- New conversation reloads `.env`.
 
 ## Run evidence (logs, screenshots, report)
 

@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GRC Extension Automation · Assistant</title>
+<style>
+:root{--ink:#1B2230;--muted:#4A5568;--line:#DDE2EA;--soft:#E7EBF1;--blue:#1F4FD8;--blue-d:#163BA6;--navy:#17203A;--ok:#146C3A;--ok-bg:#E3F4EA;--warn:#8A3D00;--warn-bg:#FDEBD9;--bad:#B42318;--bad-bg:#FDE7E5}
+*{box-sizing:border-box}
+html,body{height:100%;overflow:hidden}
+body{margin:0;background:#F4F6F9;font:15px/1.5 Inter,system-ui,"Segoe UI",sans-serif;color:var(--ink)}
+a{color:var(--blue)}a:hover{color:var(--blue-d)}
+button{font:inherit;cursor:pointer}
+/* The page always fills the window exactly: the message box stays at the bottom, nothing is cut off. */
+.app{position:fixed;inset:0;display:grid;grid-template-columns:240px minmax(0,1fr)}
+nav{min-height:0;overflow-y:auto;background:var(--navy);color:#fff;padding:24px 16px;display:flex;flex-direction:column;gap:6px}
+.brand{display:flex;align-items:center;gap:10px;padding:4px 10px 22px;font-weight:700;font-size:15px;line-height:1.25}
+.nav-item{display:block;padding:11px 12px;border-radius:8px;background:#2A3658;color:#fff;font-weight:600;font-size:14px}
+.nav-btn{margin-top:8px;padding:10px 12px;border-radius:8px;border:1px solid #3A4870;background:transparent;color:#C9D3EA;text-align:left;font-size:14px}
+.nav-btn:hover{background:#212B49;color:#fff}
+.nav-info{margin-top:auto;padding:12px;border-radius:8px;background:#212B49;font-size:12px;line-height:1.6;color:#C9D3EA;overflow-wrap:anywhere}
+main{min-width:0;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 340px}
+.conv{min-width:0;min-height:0;display:flex;flex-direction:column}
+.conv h1{margin:0;padding:24px 40px 8px;font-size:22px}
+#log{flex:1;min-height:0;overflow-y:auto;padding:12px 40px 24px;display:flex;flex-direction:column;gap:18px}
+.user{align-self:flex-end;max-width:620px;background:var(--blue);color:#fff;padding:12px 16px;border-radius:14px 14px 4px 14px;white-space:pre-wrap}
+.ai{display:flex;gap:12px;align-items:flex-start;max-width:780px}
+.avatar{width:34px;height:34px;flex:none;border-radius:50%;background:#E6ECFB;color:var(--blue);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:13px}
+.ai-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:12px}
+.ai-body p{margin:0}
+.ai-body ul{margin:0;padding-left:22px}
+.ai-body code{font:13px Consolas,monospace;background:#EEF1F5;padding:1px 5px;border-radius:4px}
+.card{background:#fff;border:1px solid var(--line);border-radius:10px;padding:16px 18px;display:flex;flex-direction:column;gap:10px}
+.card h2{margin:0;font-size:15px}
+.card-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.pill{padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;background:#EEF1F5;color:#3B4556}
+.pill.ok{background:var(--ok-bg);color:var(--ok)}.pill.warn{background:var(--warn-bg);color:var(--warn)}.pill.bad{background:var(--bad-bg);color:var(--bad)}
+.card ol,.card ul{margin:0;padding-left:20px;font-size:14px;line-height:1.8}
+.card dl{margin:0;display:grid;grid-template-columns:max-content 1fr;gap:6px 14px;font-size:13px}
+.card dt{color:var(--muted)}.card dd{margin:0;overflow-wrap:anywhere}
+.check li .bad{color:var(--bad)}.check li .warn{color:var(--warn)}
+.small{font-size:13px;color:var(--muted);margin:0}
+.btn{min-height:44px;padding:0 20px;border-radius:8px;border:none;background:var(--blue);color:#fff;font-weight:600;font-size:14px}
+.btn:hover{background:var(--blue-d)}
+.btn:disabled{background:#9AA8BF;cursor:default}
+.thinking{color:var(--muted);font-size:14px;display:flex;gap:10px;align-items:center}
+.spin{width:16px;height:16px;border-radius:50%;border:3px solid var(--blue);border-right-color:#C7D5FA;animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.spin{animation:none}}
+.error{background:var(--bad-bg);color:var(--bad);border-radius:10px;padding:12px 16px;font-size:14px}
+form{flex:none;margin:0 40px 20px;display:flex;gap:10px;align-items:flex-end;background:#fff;border:1px solid #C5CDDA;border-radius:12px;padding:10px 10px 10px 16px}
+form label{flex:1;display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)}
+textarea{font:15px Inter,system-ui,sans-serif;border:none;resize:none;outline:none;color:var(--ink);background:transparent}
+aside{min-width:0;min-height:0;border-left:1px solid var(--line);background:#fff;padding:24px 22px;display:flex;flex-direction:column;gap:18px;overflow-y:auto}
+aside h2{margin:0;font-size:15px}aside h3{margin:0;font-size:14px}
+aside dl{margin:0;display:grid;grid-template-columns:max-content 1fr;gap:8px 12px;font-size:13px}
+aside dt{color:var(--muted)}aside dd{margin:0;overflow-wrap:anywhere}
+.section{border-top:1px solid var(--soft);padding-top:16px;display:flex;flex-direction:column;gap:10px}
+.steps{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px;font-size:13px}
+.steps li{display:flex;gap:8px;align-items:center}
+.mark{width:18px;height:18px;flex:none;border-radius:50%;border:2px solid #B8C2D3;display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;color:#fff}
+.mark.passed{background:var(--ok);border-color:var(--ok)}
+.mark.failed{background:var(--bad);border-color:var(--bad)}
+.mark.running{border:3px solid var(--blue);border-right-color:#C7D5FA;animation:spin 1s linear infinite}
+.mark.skipped{border-style:dashed}
+.runlog{background:#0F1626;color:#D7DEEA;border-radius:8px;padding:10px 12px;font:11.5px/1.6 Consolas,"JetBrains Mono",monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:340px;overflow-y:auto}
+.empty{font-size:13px;color:var(--muted);margin:0}
+@media (max-width:1180px){main{grid-template-columns:minmax(0,1fr)}aside{display:none}}
+@media (max-width:760px){.app{grid-template-columns:minmax(0,1fr)}nav{display:none}#log,.conv h1{padding-left:16px;padding-right:16px}form{margin:0 16px 16px}}
+</style>
+</head>
+<body>
+<div class="app">
+  <nav aria-label="Main">
+    <div class="brand">
+      <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#8FB0FF" stroke-width="2" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h6"/><circle cx="18" cy="16" r="3"/></svg>
+      <div>GRC Extension<br>Automation</div>
+    </div>
+    <span class="nav-item">Assistant</span>
+    <button type="button" class="nav-btn" id="newChat">+ New conversation</button>
+    <div class="nav-info" id="info">Loading…</div>
+  </nav>
+
+  <main>
+    <section class="conv" aria-label="Conversation">
+      <h1 id="title">New request</h1>
+      <div id="log" aria-live="polite">
+        <div class="ai"><div class="avatar" aria-hidden="true">AI</div><div class="ai-body">
+          <p>Tell me what to add, for example: <em>Add a "Risk Remarks" text field (255) and a "Risk Rank" number to the Risk form and show them in the Risk report.</em></p>
+          <p class="small">I check MetricStream read-only and show you a plan. Nothing changes until you click Run.</p>
+        </div></div>
+      </div>
+      <form id="ask">
+        <label>Describe what you need
+          <textarea id="msg" rows="2" placeholder="e.g. Add a Review Frequency number field to Risk and show it in its report"></textarea>
+        </label>
+        <button type="submit" class="btn" id="send">Send</button>
+      </form>
+    </section>
+
+    <aside aria-label="Request details">
+      <h2>This request</h2>
+      <dl id="details"><dt>Status</dt><dd>Waiting for your request</dd></dl>
+      <div class="section">
+        <h3>Progress</h3>
+        <ol class="steps" id="steps"><li class="empty">Steps show here once a plan is ready.</li></ol>
+      </div>
+      <div class="section">
+        <h3>Live log</h3>
+        <div class="runlog" id="runlog" tabindex="0" aria-label="Run log">No run yet.</div>
+      </div>
+    </aside>
+  </main>
+</div>
+
+<script>
+const STEP_NAMES = {
+  login: "Sign in", open_form: "Open form (extend if needed)", add_fields: "Add fields",
+  publish_form: "Publish form", collect_field_attributes: "Read field attributes",
+  update_infolet: "Update infolet SQL (AI)", activate_infolet: "Activate infolet",
+  create_report: "Create / update report, view it", view_report: "View report",
+};
+const $ = (id) => document.getElementById(id);
+const el = (tag, attrs = {}, ...kids) => {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) k === "class" ? node.className = v : node.setAttribute(k, v);
+  for (const kid of kids.flat(Infinity)) if (kid != null) node.append(kid);
+  return node;
+};
+let busy = false, currentPlan = null, polling = null;
+
+async function api(path, body) {
+  const options = body === undefined ? {} : {
+    method: "POST", headers: {"Content-Type": "application/json", "X-GRC-Chat": "1"}, body: JSON.stringify(body),
+  };
+  const response = await fetch(path, options);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+  return data;
+}
+
+function scrollDown() { const log = $("log"); log.scrollTop = log.scrollHeight; }
+
+// Minimal, safe Markdown: paragraphs, "- " bullets, **bold**, `code`. Builds DOM, never innerHTML.
+function inline(text) {
+  const out = [];
+  for (const part of text.split(/(\*\*[^*]+\*\*|`[^`]+`)/)) {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) out.push(el("strong", {}, part.slice(2, -2)));
+    else if (part.startsWith("`") && part.endsWith("`") && part.length > 2) out.push(el("code", {}, part.slice(1, -1)));
+    else if (part) out.push(part);
+  }
+  return out;
+}
+function markdown(text) {
+  const nodes = [];
+  for (const block of text.trim().split(/\n{2,}/)) {
+    const lines = block.split("\n");
+    if (lines.every((l) => /^\s*([-*]|\d+\.)\s+/.test(l))) {
+      const ordered = /^\s*\d+\./.test(lines[0]);
+      nodes.push(el(ordered ? "ol" : "ul", {}, lines.map((l) => el("li", {}, inline(l.replace(/^\s*([-*]|\d+\.)\s+/, ""))))));
+    } else {
+      const p = el("p");
+      lines.forEach((l, i) => { if (i) p.append(el("br")); p.append(...inline(l)); });
+      nodes.push(p);
+    }
+  }
+  return nodes;
+}
+
+function aiBlock(...content) {
+  const block = el("div", {class: "ai"}, el("div", {class: "avatar", "aria-hidden": "true"}, "AI"), el("div", {class: "ai-body"}, content));
+  $("log").append(block); scrollDown(); return block;
+}
+
+function checkCard(findings) {
+  const items = [];
+  const f = findings.form, i = findings.infolet, r = findings.report;
+  if (f) items.push(f.error ? el("li", {}, el("span", {class: "bad"}, `Form ${f.name}: could not check (${f.error})`))
+                            : el("li", {}, `Form `, el("strong", {}, f.name), `: ${f.status}${f.will ? ", will " + f.will : ""}${f.note ? " (" + f.note + ")" : ""}`));
+  if (i) {
+    if (i.error) items.push(el("li", {}, el("span", {class: "bad"}, `Infolet ${i.name}: could not check (${i.error})`)));
+    else if (!i.exists) items.push(el("li", {}, `Infolet `, el("strong", {}, i.name), `: not there yet, will ${i.will}`));
+    else {
+      const group = i.infolet_group_name;
+      items.push(el("li", {}, `Infolet `, el("strong", {}, i.name), ` exists in ${i.package_name || "?"}`,
+        group ? `, group ${group}` : el("span", {class: "warn"}, ", in no Infolet Group (a report can't use it until it is in one)")));
+    }
+  }
+  if (r) {
+    if (r.error) items.push(el("li", {}, el("span", {class: "bad"}, `Report ${r.name}: could not check (${r.error})`)));
+    else if (!r.exists) items.push(el("li", {}, `Report `, el("strong", {}, r.name), `: not there yet, will ${r.will}`));
+    else items.push(el("li", {}, `Report `, el("strong", {}, r.name), ` exists in ${r.package}, ${r.column_count} columns`,
+      r.data_source_infolet ? [`, reads infolet `, el("strong", {}, r.data_source_infolet)] : null));
+  }
+  if (findings.blocked_requests) items.push(el("li", {}, el("span", {class: "warn"}, `${findings.blocked_requests.length} request(s) that could write were blocked`)));
+  return el("div", {class: "card check"},
+    el("p", {class: "small"}, "I checked MetricStream (read-only, nothing changed):"),
+    el("ul", {}, items));
+}
+
+function planCard(plan) {
+  const run = el("button", {type: "button", class: "btn"}, "Run");
+  const note = el("p", {class: "small"}, "Nothing runs until you click Run. Your .env stays as it is.");
+  run.addEventListener("click", () => startRun(plan, run, note));
+  const changes = Object.entries(plan.overrides);
+  return el("div", {class: "card"},
+    el("div", {class: "card-head"}, el("h2", {}, "Plan"), el("span", {class: "pill"}, `${plan.expanded.length} steps`)),
+    plan.summary ? el("p", {}, plan.summary) : null,
+    el("dl", {}, Object.entries(plan.target).map(([k, v]) => [el("dt", {}, k), el("dd", {}, v || "—")])),
+    changes.length ? el("p", {class: "small"}, "Changed from .env for this run: " + changes.map(([k, v]) => `${k} = ${v}`).join(" · ")) : null,
+    el("div", {}, run), note);
+}
+
+function showPlanInPanel(plan) {
+  currentPlan = plan;
+  const d = $("details"); d.replaceChildren();
+  const add = (k, v) => d.append(el("dt", {}, k), el("dd", {}, v));
+  add("Status", "Plan ready: click Run");
+  add("Form", plan.target["Form"]); add("Infolet", plan.target["Infolet"]); add("Report", plan.target["Report"]);
+  renderSteps(plan.expanded, {});
+}
+
+function renderSteps(steps, status) {
+  $("steps").replaceChildren(...steps.map((s) => {
+    const st = status[s] || "";
+    const mark = el("span", {class: `mark ${st}`, "aria-hidden": "true"}, st === "passed" ? "✓" : st === "failed" ? "!" : "");
+    return el("li", {}, mark, el("span", {}, STEP_NAMES[s] || s), st ? el("span", {class: "small", style: "margin-left:auto"}, st) : null);
+  }));
+}
+
+async function startRun(plan, button, note) {
+  button.disabled = true; button.textContent = "Starting…";
+  try {
+    const run = await api("/api/run", {plan_id: plan.id});
+    button.textContent = "Running";
+    note.textContent = "Running now. Follow it on the right.";
+    showPlanInPanel(plan);
+    $("details").children[1].textContent = "Running";
+    $("runlog").textContent = "";
+    pollRun(run.id, plan, 0, note);
+  } catch (err) {
+    button.disabled = false; button.textContent = "Run";
+    note.textContent = `Could not start: ${err.message}`;
+  }
+}
+
+function pollRun(id, plan, since, note) {
+  clearTimeout(polling);
+  polling = setTimeout(async () => {
+    let data;
+    try { data = await api(`/api/runs/${id}?since=${since}`); }
+    catch (err) { pollRun(id, plan, since, note); return; }
+    const log = $("runlog");
+    const follow = log.scrollTop + log.clientHeight >= log.scrollHeight - 20;
+    if (data.lines.length) log.append(data.lines.join("\n") + "\n");
+    if (follow) log.scrollTop = log.scrollHeight;
+    renderSteps(plan.expanded, data.step_status);
+    if (data.status === "running") { pollRun(id, plan, data.next, note); return; }
+    finishRun(data, note);
+  }, 1500);
+}
+
+function finishRun(run, note) {
+  const passed = run.status === "passed";
+  const minutes = Math.max(1, Math.round(run.duration_s / 60));
+  note.textContent = passed ? "Finished." : "Stopped with an error.";
+  const d = $("details"); d.children[1].textContent = passed ? "Done" : "Failed";
+  if (run.run_folder) d.append(el("dt", {}, "Run"), el("dd", {}, el("a", {href: `/runs/${run.run_folder}/report.html`, target: "_blank"}, run.run_folder)));
+  const links = run.run_folder ? el("p", {class: "small"},
+    el("a", {href: `/runs/${run.run_folder}/report.html`, target: "_blank"}, "Open full run evidence"), " · ",
+    el("a", {href: `/runs/${run.run_folder}/run.log`, target: "_blank"}, "run.log")) : null;
+  aiBlock(el("div", {class: "card"},
+    el("div", {class: "card-head"}, el("h2", {}, `${passed ? "Done" : "Failed"} in ${minutes} min`),
+      el("span", {class: `pill ${passed ? "ok" : "bad"}`}, passed ? "Passed" : "Failed")),
+    passed ? el("p", {}, "Every step passed. The report and screenshots are in the run evidence.")
+           : el("p", {}, run.error || "A step failed."),
+    !passed ? el("p", {class: "small"}, "Ask me why it failed and I'll read the log.") : null,
+    links));
+  refreshInfo();
+}
+
+async function send(text) {
+  if (busy) return;
+  busy = true; $("send").disabled = true;
+  $("log").append(el("div", {class: "user"}, text)); scrollDown();
+  if ($("title").textContent === "New request") $("title").textContent = text.length > 60 ? text.slice(0, 57) + "…" : text;
+  const wait = aiBlock(el("div", {class: "thinking"}, el("span", {class: "spin", "aria-hidden": "true"}), "Working on it (a server check takes about a minute)…"));
+  try {
+    const {events} = await api("/api/chat", {message: text});
+    wait.remove();
+    for (const event of events) {
+      if (event.type === "text") aiBlock(...markdown(event.text));
+      else if (event.type === "check") aiBlock(checkCard(event.findings));
+      else if (event.type === "plan") { aiBlock(planCard(event)); showPlanInPanel(event); }
+      else if (event.type === "error") aiBlock(el("div", {class: "error"}, event.text));
+    }
+  } catch (err) {
+    wait.remove(); aiBlock(el("div", {class: "error"}, `Something went wrong: ${err.message}`));
+  } finally {
+    busy = false; $("send").disabled = false; $("msg").focus();
+  }
+}
+
+async function refreshInfo() {
+  try {
+    const s = await api("/api/state");
+    $("info").replaceChildren(`Server: ${s.server.replace(/^https?:\/\//, "")}`, el("br"), `Signed in as ${s.user}`, el("br"), `Assistant: ${s.model}`);
+  } catch (err) { $("info").textContent = "Chat server not reachable"; }
+}
+
+$("ask").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const text = $("msg").value.trim();
+  if (text) { $("msg").value = ""; send(text); }
+});
+$("msg").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("ask").requestSubmit(); }
+});
+$("newChat").addEventListener("click", async () => {
+  if (busy) return;
+  await api("/api/new", {});
+  location.reload();
+});
+refreshInfo();
+</script>
+</body>
+</html>

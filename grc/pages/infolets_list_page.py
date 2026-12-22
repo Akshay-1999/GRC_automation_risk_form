@@ -10,6 +10,7 @@ Interface:
     row.activate()                         # three-dot menu > Activate (confirms if asked)
     editor = row.open()                    # opens the Edit Infolet dialog
     row.copy(title, name, package)         # three-dot menu > Copy (Duplicate Infolet dialog)
+    infolet_details(page, base_url, name)  # the infolet as saved on the server (read-only API call)
 
 Search matches the SQL and description too, not only titles, and the list shows 20 rows
 at a time: row() scrolls to load more pages until the infolet shows or the list ends.
@@ -20,6 +21,8 @@ from __future__ import annotations
 import logging
 import re
 import time
+
+from urllib.parse import quote
 
 from playwright.sync_api import Locator, Page, expect
 
@@ -40,6 +43,19 @@ class InfoletListError(Exception):
 
 class InfoletCopyError(Exception):
     """MetricStream did not copy the infolet."""
+
+
+def infolet_details(page: Page, base_url: str, name: str) -> dict | None:
+    """The infolet ``name`` (its Name, not title) as the server has it, or None if it is not found.
+
+    Read-only API call in the signed-in session; includes package_name and infolet_group_name.
+    """
+    response = page.request.get(f"{base_url}/metricstream/api/7.0/infolets/{quote(name)}")
+    if response.status == 404:
+        return None
+    if not response.ok:
+        raise InfoletListError(f"Could not read infolet '{name}': HTTP {response.status}")
+    return response.json()
 
 # Buttons that confirm a MetricStream dialog.
 _CONFIRM = re.compile(r"^\s*(ok|yes|deactivate|confirm|continue)\s*$", re.IGNORECASE)
@@ -274,13 +290,38 @@ class InfoletRow:
         and click Duplicate (choosing the package also sets its Infolet Group). Returns the messages MetricStream showed;
         whether the copy exists is for the caller to check (search for it)."""
         log.info("Copying infolet '%s' (%s) as '%s' (%s) in package %s", self.name, self.package, title, name, package)
+        self.copy_groups: list[str] = []  # the Infolet Group(s) the copy was to be added to
         self._row.locator(self._MENU_BUTTON).click()
         self._row.locator(self._MENU_ACTION.format(action="duplicateInfolet")).click()
         dialog = DuplicateDialog.wait_for(self._page, "Duplicate Infolet")
+        # Duplicate sends two requests: the copy, then one adding the copy to its Infolet Group. The
+        # second can fail while the screen shows nothing; its answer is recorded here.
+        group_answers: list[str] = []
+
+        def on_response(response) -> None:
+            if "/infoletgroups/infolet" in response.url and response.request.method == "POST":
+                try:
+                    body = response.text()
+                except Exception:
+                    body = ""
+                group_answers.append(f"HTTP {response.status}: {body[:300]}" if not response.ok else "")
+                try:
+                    self.copy_groups = list((response.request.post_data_json or {}).get("metricgroup_name_list") or [])
+                except Exception:
+                    pass
+
+        self._page.on("response", on_response)
         try:
             dialog.fill(title, name)
             dialog.set_package(package)
-            log.info("Infolet Group: %s", ", ".join(dialog.groups()) or "none")
-            return dialog.submit(timeout_ms)
+            messages = dialog.submit(timeout_ms)
+            self._page.wait_for_timeout(3_000)  # the group request follows the copy
         except DuplicateError as exc:
             raise InfoletCopyError(str(exc)) from None
+        finally:
+            self._page.remove_listener("response", on_response)
+        failed = [answer for answer in group_answers if answer]
+        if failed:
+            messages.append(f"Adding the copy to its Infolet Group failed: {' | '.join(failed)}")
+            log.warning("Adding the copy to its Infolet Group failed: %s", " | ".join(failed))
+        return messages

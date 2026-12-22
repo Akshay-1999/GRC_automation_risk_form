@@ -6,6 +6,11 @@
    INFOLET_SYSTEM_NAME, Package INFOLET_PACKAGE (MetricStream then sets the package's Infolet
    Group itself), Duplicate. The copy must then be found in the list. With INFOLET_SAVE=false nothing is
    copied (preview mode saves nothing): the step stops and says so.
+   Either way the infolet must be in an Infolet Group (read from the server): a report's Data Source
+   offers only infolets that are. MetricStream adds a copy to its group with a separate request that
+   can fail without a message on screen; then the infolet is opened, the group is added on Basic
+   Information (the one the copy asked for, else INFOLET_GROUP) and saved, and checked again. If no
+   group is known or it still has none, the step stops with what MetricStream answered.
 2. If it is Active, deactivate it (three-dot menu > Deactivate). If MetricStream refuses (e.g.
    a report uses the infolet), INFOLET_DEACTIVATE_REFUSED=continue (default) logs its reason
    and updates the SQL with the infolet active; "stop" fails the step.
@@ -33,7 +38,7 @@ from grc.flows.context import StepContext
 from grc.llm import LlmError, get_provider
 from grc.model import FieldAttributes
 from grc.pages.infolet_editor_page import InfoletEditor
-from grc.pages.infolets_list_page import InfoletRow, InfoletsListPage, InfoletStateError
+from grc.pages.infolets_list_page import InfoletRow, InfoletsListPage, InfoletStateError, infolet_details
 from grc.pages.settings_menu import open_configuration
 
 log = logging.getLogger(__name__)
@@ -47,6 +52,10 @@ SQL_CHANGED = "infolet_sql_changed"
 
 class InfoletNotFoundError(Exception):
     """An infolet that should exist is not in the Infolets list."""
+
+
+class InfoletGroupError(Exception):
+    """The infolet is in no Infolet Group, so reports cannot choose it as their Data Source."""
 
 
 class InfoletValidationError(Exception):
@@ -170,7 +179,7 @@ def find_or_copy_infolet(ctx: StepContext) -> InfoletRow:
     row = _search(ctx, name, package)
     if row is not None:
         log.info("Infolet '%s' already exists in package %s: using it", name, package)
-        return row
+        return _ensure_group(ctx, row, [], [])
     source_name, source_package = settings.infolet_source_name, settings.infolet_source_package
     if not settings.infolet_save:
         raise InfoletNotFoundError(
@@ -190,7 +199,48 @@ def find_or_copy_infolet(ctx: StepContext) -> InfoletRow:
             f"MetricStream showed: {' | '.join(messages) or 'no message'}"
         )
     log.info("Created infolet '%s' in package %s (status: %s)", name, package, row.status())
-    return row
+    return _ensure_group(ctx, row, messages, source.copy_groups)
+
+
+def _group_of(ctx: StepContext) -> str | None:
+    """The infolet's Infolet Group as saved ("" if none), or None if its details cannot be found."""
+    details = infolet_details(ctx.page, ctx.settings.base_url, ctx.settings.infolet_system_name)
+    return None if details is None else (details.get("infolet_group_name") or "").strip()
+
+
+def _ensure_group(ctx: StepContext, row: InfoletRow, messages: list[str], copy_groups: list[str]) -> InfoletRow:
+    """The infolet must be in an Infolet Group, or reports cannot use it: add it when it is in none."""
+    settings = ctx.settings
+    group = _group_of(ctx)
+    if group is None:
+        log.info("Infolet details not found by Name '%s'; Infolet Group not checked", settings.infolet_system_name)
+        return row
+    if group:
+        log.info("Infolet Group: %s", group)
+        return row
+    shown = " | ".join(m for m in messages if m) or "no message"
+    wanted = settings.infolet_group or (copy_groups[0] if copy_groups else "")
+    if not wanted:
+        raise InfoletGroupError(
+            f"Infolet '{settings.infolet_name}' is in no Infolet Group, so a report cannot choose it as its "
+            f"Data Source. MetricStream showed: {shown}. Set INFOLET_GROUP (e.g. the group other infolets "
+            f"of package {settings.infolet_package} are in) and run again, or add it in Edit Infolet"
+        )
+    log.info("Infolet '%s' is in no Infolet Group (%s): adding it to %s", settings.infolet_name, shown, wanted)
+    editor = row.open()
+    editor.add_group(wanted)
+    saved = editor.save()
+    (ctx.run_dir / "infolet_group_save.txt").write_text("\n".join(saved) + "\n", encoding="utf-8")
+    if editor.is_open():
+        editor.discard()
+    group = _group_of(ctx)
+    if not group:
+        raise InfoletGroupError(
+            f"Infolet '{settings.infolet_name}' is still in no Infolet Group after adding {wanted} and "
+            f"saving. MetricStream showed: {' | '.join(saved) or 'no message'}"
+        )
+    log.info("Infolet Group: %s (added)", group)
+    return find_infolet(ctx)
 
 
 def _search(ctx: StepContext, name: str, package: str) -> InfoletRow | None:

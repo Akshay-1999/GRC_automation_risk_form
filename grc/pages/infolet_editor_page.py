@@ -3,6 +3,8 @@
 Interface:
     editor = InfoletEditor(page)
     editor.wait_until_open("MS GRX Risk Infolet")
+    editor.groups()                   # Basic Information: the Infolet Group(s) chosen
+    editor.add_group("MS_GRX_INFOLET_GROUP")   # Basic Information: add a group (kept on Save)
     editor.go_to_configuration()      # Next, from Basic Information to the SQL expression
     editor.go_to_columns()            # Next again, to the Columns page
     editor.columns()                  # {column name: column label}
@@ -30,6 +32,7 @@ from grc.pages.widgets import (
     dialog_text,
     error_banner_details,
     newest_dialog,
+    pick_select2_option,
 )
 
 log = logging.getLogger(__name__)
@@ -131,6 +134,23 @@ class InfoletEditor:
         box.press("Enter")
         expect(cell).to_have_text(label, timeout=5_000)
         log.info("Column %s label set to %s", column, label)
+
+    _GROUP = "#s2id_infoletGroup"  # Basic Information > Infolet Group (multi-select)
+
+    def groups(self) -> list[str]:
+        """The Infolet Groups chosen on Basic Information (the page the editor opens on)."""
+        chips = self._page.locator(f"{self._GROUP} .select2-search-choice")
+        return [text.strip() for text in chips.all_inner_texts() if text.strip()]
+
+    def add_group(self, group: str) -> None:
+        """Add ``group`` to Infolet Group on Basic Information. Saved only by save()."""
+        if group in self.groups():
+            log.info("Infolet Group %s already chosen", group)
+            return
+        pick_select2_option(self._page, self._page.locator(f"{self._GROUP} input.select2-input"), group)
+        if group not in self.groups():
+            raise InfoletEditorError(f"Infolet Group '{group}' was not taken (shown: {', '.join(self.groups()) or 'none'})")
+        log.info("Infolet Group set to %s", group)
 
     def sql(self) -> str:
         return self._page.locator(self._SQL).input_value()
